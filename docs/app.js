@@ -325,6 +325,7 @@ function renderDash(){
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${BANK.length}</span></button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
+    <a class="btn ghost" href="monitoring.html" style="text-decoration:none">${ic('users')} Live monitoring <span class="chip pts" style="padding:2px 8px">Mockup</span></a>
     <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
   <div class="kpis">
     ${kpi(0,'target','Average score',s.avg,`Median ${s.median}%`,1)}

@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live monitoring mockup</title>
+<meta name="claude:search" content="An animated mockup of a live exam monitoring screen for a host or invigilator. A grid of student tiles shows each student's current question, time on that question, connection status and alerts, with a running alert feed. Simulated data only; click a tile to see one student's activity log.">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,sans-serif;background:#F3F5F9;color:#0C2A4D;line-height:1.45}
+button{font:inherit;color:inherit;cursor:pointer}
+.note{background:#111418;color:#fff;font-size:13px;padding:9px 20px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.note b{color:#FFB98A;text-transform:uppercase;letter-spacing:.06em;font-size:11px}
+.wrap{max-width:1320px;margin:0 auto;padding:22px 20px 60px;display:flex;flex-direction:column;gap:18px}
+.top{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+h1{margin:0;font-size:24px}
+.live{display:inline-flex;gap:8px;align-items:center;font-size:13px;font-weight:600;color:#14532D}
+.live i{width:8px;height:8px;border-radius:50%;background:#3CCB7F;animation:ping 1.6s infinite}
+@keyframes ping{0%{box-shadow:0 0 0 0 rgba(60,203,127,.6)}100%{box-shadow:0 0 0 10px rgba(60,203,127,0)}}
+.sp{flex:1}
+.clock{font:700 20px 'JetBrains Mono',monospace}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.kpi{background:#fff;border:1px solid #D5DCE6;border-radius:14px;padding:14px 16px}
+.kpi span{font-size:12px;color:#4A5A70;font-weight:600}
+.kpi b{display:block;font-size:26px;font-weight:800}
+.kpi.warn b{color:#B4470B}.kpi.bad b{color:#9B1C1C}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}
+@media(max-width:980px){.cols{grid-template-columns:1fr}}
+.filters{display:flex;gap:8px;flex-wrap:wrap}
+.filters button{border:1px solid #D5DCE6;background:#fff;border-radius:20px;padding:7px 14px;font-size:13px;font-weight:600;min-height:36px}
+.filters button[aria-pressed=true]{background:#0C2A4D;color:#fff;border-color:#0C2A4D}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:12px}
+.tile{background:#fff;border:1.5px solid #D5DCE6;border-radius:14px;padding:12px 14px;text-align:left;display:flex;flex-direction:column;gap:8px;transition:border-color .3s,box-shadow .3s,transform .15s;min-height:132px}
+.tile:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(12,42,77,.1)}
+.tile.alert{border-color:#F26B1F;box-shadow:0 0 0 3px rgba(242,107,31,.18)}
+.tile.off{border-color:#9B1C1C;background:#FDF3F3}
+.tile.done{opacity:.72}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.sid{font:700 14px 'JetBrains Mono',monospace}
+.dot{width:9px;height:9px;border-radius:50%;background:#3CCB7F;flex:none}
+.dot.idle{background:#E0A100}.dot.off{background:#C62828}.dot.done{background:#8FA6C4}
+.bar{height:6px;border-radius:4px;background:#E3E9F2;overflow:hidden}
+.bar i{display:block;height:100%;background:#0C2A4D;border-radius:4px;transition:width .6s}
+.small{font-size:12px;color:#4A5A70}
+.small b{color:#0C2A4D}
+.chip{display:inline-flex;align-items:center;gap:5px;border-radius:20px;padding:3px 9px;font-size:11.5px;font-weight:700}
+.chip.w{background:#FDE7D8;color:#8A3608}.chip.b{background:#FBE1E1;color:#9B1C1C}.chip.g{background:#DDF0E4;color:#14532D}.chip.n{background:#EEF2F7;color:#4A5A70}
+.chips{display:flex;gap:5px;flex-wrap:wrap;min-height:22px}
+.feed{background:#fff;border:1px solid #D5DCE6;border-radius:14px;padding:16px;position:sticky;top:12px}
+.feed h2{margin:0 0 10px;font-size:15px}
+.feed ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:560px;overflow:auto}
+.feed li{font-size:13px;padding:8px 10px;border-radius:10px;background:#F3F5F9;animation:in .4s both}
+.feed li time{font:500 11px 'JetBrains Mono',monospace;color:#4A5A70;display:block}
+@keyframes in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.scrim{position:fixed;inset:0;background:rgba(5,10,20,.5);z-index:5}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(440px,100%);background:#fff;z-index:6;padding:22px;overflow:auto;display:flex;flex-direction:column;gap:14px;box-shadow:-20px 0 50px rgba(0,0,0,.25);animation:slide .35s cubic-bezier(.2,.9,.2,1) both}
+@keyframes slide{from{transform:translateX(100%)}to{transform:none}}
+.drawer h2{margin:0;font-size:20px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stats div{background:#F3F5F9;border-radius:10px;padding:9px 10px;font-size:11.5px;color:#4A5A70}
+.stats b{display:block;font-size:19px;color:#0C2A4D}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid #D5DCE6;background:#fff;border-radius:10px;padding:9px 13px;font-size:13px;font-weight:600;min-height:42px}
+.btn.p{background:#0C2A4D;color:#fff;border-color:#0C2A4D}
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.log li{display:grid;grid-template-columns:62px 1fr;gap:8px;padding:6px 0;border-bottom:1px solid #EEF2F7}
+.log time{font:500 11.5px 'JetBrains Mono',monospace;color:#4A5A70}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111418;color:#fff;border-radius:12px;padding:11px 16px;font-size:13.5px;z-index:9;max-width:calc(100% - 24px)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="note"><b>Mockup</b><span>Simulated students, speeded up about 20 times. This shows how live monitoring would look on the host screen. Click any student.</span><a href="index.html" style="color:#FFB98A;font-weight:600;margin-left:auto">Back to the demo</a></div>
+<div class="wrap">
+  <div class="top"><h1>Live monitoring</h1><span class="live"><i></i>Updating every second</span><span class="sp"></span><span class="small">Exam time left</span><span class="clock" id="clock"></span></div>
+  <div class="kpis" id="kpis"></div>
+  <div class="cols">
+    <div>
+      <div class="filters" id="filters"></div>
+      <div class="grid" id="grid"></div>
+    </div>
+    <aside class="feed"><h2>Alerts as they happen</h2><ol id="feed"></ol></aside>
+  </div>
+</div>
+<script>
+'use strict';
+const TOTAL=60, SECS=['Circuits','Electronics','Signals and Systems','Electromagnetics','Digital Systems'], BOUNDS=[15,30,42,51,60];
+const $=s=>document.querySelector(s);
+let seed=11; const rnd=()=>(seed=(seed*1664525+1013904223)%4294967296)/4294967296;
+let simTime=38*60; // seconds into a 120-minute exam
+const fmt=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':':'')+String(m).padStart(h?2:1,'0')+':'+String(x).padStart(2,'0');};
+const clockAt=t=>{const d=new Date(2026,11,21,9,0,0);d.setSeconds(t);return d.toTimeString().slice(0,8);};
+const students=Array.from({length:24},(_,k)=>({id:String(202100100+Math.floor(rnd()*900)+k*1000),q:8+Math.floor(rnd()*18),onQ:Math.floor(rnd()*90),pace:55+rnd()*90,right:0,st:'on',away:0,awayNow:false,copies:0,extra:0,log:[],flash:0}));
+students.forEach(s=>{s.right=Math.round(s.q*(.45+rnd()*.4));s.log.push([simTime-s.q*100,'Signed in and started']);});
+let filter='all', open=null;
+const feed=[];
+setTimeout(()=>{const a=students[5],b=students[9],c=students[14];a.awayNow=true;a.awayTime=0;a.away=1;alertFor(a,'Left the exam window','w');b.st='off';alertFor(b,'Connection lost','b');c.onQ=260;c.pace=900;render();},0);
+function alertFor(s,text,kind){ s.log.unshift([simTime,text]); s.flash=6; feed.unshift({t:simTime,id:s.id,text,kind}); if(feed.length>40) feed.pop(); }
+function step(){
+  simTime+=20;
+  students.forEach(s=>{
+    if(s.st==='done') return;
+    if(s.st==='off'){ if(rnd()<.06){s.st='on';alertFor(s,'Reconnected and carried on','g');} return; }
+    if(s.awayNow){ s.awayTime+=20; if(rnd()<.45){s.awayNow=false;alertFor(s,'Came back to the exam window after '+fmt(s.awayTime),'n');} return; }
+    s.onQ+=20;
+    if(s.onQ>=s.pace*(.5+rnd())){ s.q++; if(rnd()<.66) s.right++; s.onQ=0; s.log.unshift([simTime,'Answered question '+(s.q-1)]); if(s.q>TOTAL){s.q=TOTAL;s.st='done';alertFor(s,'Submitted the exam','g');} }
+    const r=rnd();
+    if(r<.03){ s.awayNow=true;s.awayTime=0;s.away++; alertFor(s,'Left the exam window','w'); }
+    else if(r<.038){ s.copies++; alertFor(s,'Tried to copy the question text','w'); }
+    else if(r<.044){ s.st='off'; alertFor(s,'Connection lost','b'); }
+    if(s.flash>0) s.flash--;
+  });
+  render();
+}
+const status=s=>s.st==='done'?'done':s.st==='off'?'off':s.awayNow?'away':s.onQ>240?'stuck':'on';
+function render(){
+  const left=120*60-simTime; $('#clock').textContent=fmt(left);
+  const c={on:0,away:0,stuck:0,off:0,done:0}; students.forEach(s=>c[status(s)]++);
+  $('#kpis').innerHTML=[['Writing now',c.on+c.stuck+c.away,''],['Submitted',c.done,''],['Away from window',c.away,c.away?'warn':''],['Stuck over 4 min',c.stuck,c.stuck?'warn':''],['Disconnected',c.off,c.off?'bad':''],['Average progress','Q'+Math.round(students.reduce((a,s)=>a+s.q,0)/students.length),'']].map(([l,v,k])=>`<div class="kpi ${k}"><span>${l}</span><b>${v}</b></div>`).join('');
+  $('#filters').innerHTML=[['all','All students'],['attn','Needs attention'],['on','Writing'],['done','Submitted']].map(([k,l])=>`<button data-f="${k}" aria-pressed="${filter===k}">${l}</button>`).join('');
+  const show=students.filter(s=>{const st=status(s);return filter==='all'||(filter==='attn'&&['away','stuck','off'].includes(st))||(filter==='on'&&st==='on')||(filter==='done'&&st==='done');});
+  $('#grid').innerHTML=show.map(s=>{const st=status(s), sec=SECS[BOUNDS.findIndex(b=>s.q<=b)];
+    const chips=[st==='away'?'<span class="chip w">Away from window</span>':'',st==='stuck'?'<span class="chip w">Stuck '+fmt(s.onQ)+'</span>':'',st==='off'?'<span class="chip b">Disconnected</span>':'',st==='done'?'<span class="chip g">Submitted</span>':'',s.away?`<span class="chip n">Left window ×${s.away}</span>`:'',s.copies?`<span class="chip n">Copy ×${s.copies}</span>`:'',s.extra?`<span class="chip n">+${s.extra} min</span>`:''].join('');
+    return `<button class="tile ${st==='off'?'off':''} ${st==='done'?'done':''} ${s.flash&&st!=='done'||st==='away'?'alert':''}" data-id="${s.id}" aria-label="Student ${s.id}">
+      <div class="row"><span class="sid">${s.id}</span><span class="dot ${st==='off'?'off':st==='done'?'done':st==='away'||st==='stuck'?'idle':''}"></span></div>
+      <div class="small"><b>Question ${s.q} of ${TOTAL}</b> · ${sec}</div><div class="bar"><i style="width:${s.q/TOTAL*100}%"></i></div>
+      <div class="row small"><span>On this question <b>${st==='done'?'–':fmt(s.onQ)}</b></span><span>Score so far <b>${Math.round(s.right/Math.max(1,s.q-1)*100)}%</b></span></div>
+      <div class="chips">${chips}</div></button>`;}).join('')||'<p class="small">No students in this view right now.</p>';
+  $('#feed').innerHTML=feed.map(f=>`<li><time>${clockAt(f.t)}</time><span class="chip ${f.kind}">${f.id}</span> ${f.text}</li>`).join('')||'<li>No alerts yet.</li>';
+  if(open) drawDrawer();
+}
+function drawDrawer(){
+  const s=open, st=status(s), d=$('#drawer'); if(!d) return;
+  d.innerHTML=`<div class="row"><h2>Student ${s.id}</h2><button class="btn" id="x" aria-label="Close">Close</button></div>
+    <div class="chips"><span class="chip ${st==='off'?'b':st==='on'?'g':st==='done'?'g':'w'}">${{on:'Writing',away:'Away from the exam window',stuck:'On one question for a long time',off:'Disconnected',done:'Submitted'}[st]}</span></div>
+    <div class="stats"><div>Question<b>${s.q} / ${TOTAL}</b></div><div>Score so far<b>${Math.round(s.right/Math.max(1,s.q-1)*100)}%</b></div><div>Left window<b>${s.away} times</b></div></div>
+    <div class="acts"><button class="btn p" data-a="time">Give 5 minutes extra</button><button class="btn" data-a="msg">Send a message</button><button class="btn" data-a="resume">Allow sign-in again</button><button class="btn" data-a="end">End this exam</button></div>
+    <h3 style="margin:6px 0 0;font-size:14px">Activity log (saved with the attempt)</h3><ol class="log">${s.log.slice(0,30).map(([t,x])=>`<li><time>${clockAt(t)}</time><span>${x}</span></li>`).join('')}</ol>`;
+}
+function toast(t){document.querySelectorAll('.toast').forEach(e=>e.remove());const e=document.createElement('div');e.className='toast';e.setAttribute('role','status');e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),3200);}
+function closeDrawer(){open=null;document.querySelectorAll('.scrim,.drawer').forEach(e=>e.remove());}
+document.addEventListener('click',e=>{
+  const f=e.target.closest('[data-f]'); if(f){filter=f.dataset.f;return render();}
+  const t=e.target.closest('.tile'); if(t){open=students.find(s=>s.id===t.dataset.id);const sc=document.createElement('div');sc.className='scrim';const d=document.createElement('aside');d.className='drawer';d.id='drawer';d.setAttribute('role','dialog');d.setAttribute('aria-label','Student detail');document.body.append(sc,d);sc.onclick=closeDrawer;return drawDrawer();}
+  if(e.target.id==='x') return closeDrawer();
+  const a=e.target.closest('[data-a]'); if(a&&open){const k=a.dataset.a;
+    if(k==='time'){open.extra+=5;open.log.unshift([simTime,'Host gave 5 minutes extra']);toast('Student '+open.id+' now has 5 more minutes.');render();}
+    else toast({msg:'In the real app a message box opens and the text appears on the student\'s screen.',resume:'In the real app the student can sign in once more and carry on.',end:'In the real app this asks you to confirm, then submits the attempt.'}[k]);}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+render(); setInterval(step,1000);
+</script>
+</body>
+</html>
