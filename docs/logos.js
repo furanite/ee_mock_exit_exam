@@ -1,4 +1,4 @@
-/* Product logo options for the demo (A, C, D, E from the logo gallery).
+/* Product logo options for the demo (A, C, D, E, G, H, O, R from the logo gallery).
    Demo only: picked from the "Logo" chips in the demo controls bar.
    Navy parts use currentColor (the header text colour), so each mark suits light and dark themes. */
 (function(){
@@ -19,6 +19,20 @@
     });
     return out + `<text x="60" y="71" text-anchor="middle" style="font-family:var(--display),sans-serif" font-weight="800" font-size="32" fill="currentColor" letter-spacing="-1">EE</text>`;
   }
+  function segment(){
+    const on = 'adefg'; let s = '';
+    [26, 64].forEach(x => {
+      const g = {a:[x+5,30,x+27,30], b:[x+32,35,x+32,55], c:[x+32,65,x+32,85], d:[x+5,90,x+27,90], e:[x,65,x,85], f:[x,35,x,55], g:[x+5,60,x+27,60]};
+      Object.entries(g).forEach(([k,p]) => { s += `<line x1="${p[0]}" y1="${p[1]}" x2="${p[2]}" y2="${p[3]}" stroke="${O}" stroke-width="7" stroke-linecap="round" opacity="${on.includes(k) ? 1 : .16}"/>`; });
+    });
+    return `<rect x="6" y="14" width="108" height="92" rx="16" fill="#0C2A4D" stroke="currentColor" stroke-width="3"/>${s}<circle cx="104" cy="96" r="3" fill="${O}"/>`;
+  }
+  function chip(){
+    let p = '';
+    [42,54,66,78].forEach(v => { p += `<path d="M${v} 16 V30 M${v} 90 V104 M16 ${v} H30 M90 ${v} H104" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>`; });
+    return p + `<rect x="28" y="28" width="64" height="64" rx="10" fill="currentColor"/><circle cx="39" cy="39" r="3.5" fill="var(--hdr-bg)"/>
+       <path d="M44 61 L55 72 L77 48" fill="none" stroke="${O}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }
   const LOGOS = [
     {id:'none', name:'No logo', svg:''},
     {id:'A', name:'A. Pulse check', svg:
@@ -37,7 +51,19 @@
        <path d="M28 24 H62 A36 36 0 0 1 62 96 H28 Z" fill="currentColor"/>
        <path d="M98 60 H112" stroke="${O}" stroke-width="7" stroke-linecap="round"/>
        <circle cx="112" cy="60" r="5" fill="${O}"/>
-       <path d="M44 60 L56 72 L78 46" fill="none" stroke="${O}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>`}
+       <path d="M44 60 L56 72 L78 46" fill="none" stroke="${O}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>`},
+    {id:'G', name:'G. Monoline resistor', svg:
+      `<circle cx="60" cy="60" r="52" fill="none" stroke="currentColor" stroke-width="4"/>
+       <path d="M14 60 H32 L37 48 L44 72 L51 48 L58 72 L65 48 L70 60 H76" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+       <path d="M76 60 L84 70 L102 44" fill="none" stroke="${O}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`},
+    {id:'H', name:'H. University seal', svg:
+      `<circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="3"/>
+       <circle cx="60" cy="60" r="38" fill="currentColor"/>
+       <path id="sealRim" d="M60 15 A45 45 0 1 1 59.9 15" fill="none"/>
+       <text style="font-family:var(--display),sans-serif" font-weight="800" font-size="8.6" fill="currentColor"><textPath href="#sealRim" textLength="276" lengthAdjust="spacing">MOCK EXIT EXAM • ELECTRICAL ENGINEERING •</textPath></text>
+       <path d="M65 34 L45 64 H58 L53 88 L76 55 H63 Z" fill="${O}"/>`},
+    {id:'O', name:'O. Seven-segment EE', svg: segment()},
+    {id:'R', name:'R. Microchip pass', svg: chip()}
   ];
   const slot = document.getElementById('productLogo');
   const chips = document.getElementById('logoChips');
