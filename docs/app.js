@@ -1,0 +1,454 @@
+'use strict';
+/* ---------- themes ---------- */
+const THEMES = [
+  {id:'A', name:'Campus Classic', meta:'strip', calc:'dock', opts:'list'},
+  {id:'B', name:'Night Console',  meta:'strip', calc:'dock', opts:'grid', side:'rail', banner:'light'},
+  {id:'C', name:'Quiet Paper',    meta:'strip', calc:'float',opts:'list'},
+  {id:'E', name:'Sunburst',       meta:'side',  calc:'dock', opts:'list', side:'big'},
+  {id:'F', name:'Swiss Grid',     meta:'side',  calc:'dock', opts:'list', side:'big'},
+  {id:'G', name:'Soft Bento',     meta:'side',  calc:'dock', opts:'grid', side:'big'},
+  {id:'H', name:'Crisp',          meta:'strip', calc:'dock', opts:'list'},
+  {id:'I', name:'Graphite',       meta:'strip', calc:'dock', opts:'grid', banner:'light'},
+  {id:'J', name:'Focus',          meta:'dock',  calc:'float',opts:'grid'},
+];
+const SECTIONS = ['Circuits','Electronics','Signals and Systems','Electromagnetics','Digital Systems'];
+const WEIGHTS = [25,25,20,15,15];
+const QUESTIONS = [
+  {s:0,p:1,t:'Two 10 Ω resistors are connected in parallel. What is the equivalent resistance?',o:['20 Ω','10 Ω','5 Ω','2.5 Ω'],a:2},
+  {s:0,p:2,t:'A 10 Ω resistor, a 20 mH inductor and a 50 µF capacitor are connected in series across a 120 V, 60 Hz supply. What is the magnitude of the current drawn from the supply?',o:['1.85 A','2.58 A','3.96 A','12.0 A'],a:1},
+  {s:1,p:1,t:'What is the approximate forward voltage drop of a conducting silicon diode?',o:['0.3 V','0.7 V','1.4 V','5 V'],a:1},
+  {s:1,p:2,t:'An ideal inverting op-amp amplifier uses a 100 kΩ feedback resistor and a 10 kΩ input resistor. What is its voltage gain?',o:['−10','−0.1','+10','+11'],a:0},
+  {s:2,p:2,t:'A signal contains frequencies up to 4 kHz. What is the minimum sampling rate that avoids aliasing?',o:['2 kHz','4 kHz','8 kHz','16 kHz'],a:2},
+  {s:3,p:1,t:'Which is the SI unit of magnetic flux density?',o:['Weber','Tesla','Henry','Ampere per metre'],a:1},
+  {s:4,p:4,t:'What is the 8-bit two\'s complement representation of −37?',o:['1101 1011','1010 0101','1101 1010','0010 0101'],a:0},
+];
+let EQ = QUESTIONS, ES = SECTIONS.slice();
+const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const EXAM_SECONDS = 120*60;
+const ic = (n,cls='') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const $ = (s,r=document) => r.querySelector(s);
+const $$ = (s,r=document) => [...r.querySelectorAll(s)];
+const app = $('#app');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+
+const state = {theme:'A', view:'student', screen:'login', sid:'', qi:0, answers:[], left:EXAM_SECONDS, calcOpen:true, hostIn:false, preview:false};
+let tick = null;
+
+/* ---------- theme + view switching ---------- */
+function applyTheme(id){
+  const t = THEMES.find(x=>x.id===id) || THEMES[0];
+  state.theme = t.id;
+  const b = document.body;
+  b.dataset.theme = t.id; b.dataset.meta = t.meta; b.dataset.calc = t.calc; b.dataset.opts = t.opts;
+  t.side ? b.dataset.side = t.side : delete b.dataset.side;
+  t.banner ? b.dataset.banner = t.banner : delete b.dataset.banner;
+  $$('#themeChips button').forEach(x=>x.setAttribute('aria-pressed', x.dataset.id===t.id));
+}
+$('#themeChips').innerHTML = THEMES.map(t=>`<button data-id="${t.id}" aria-pressed="false">${t.name}</button>`).join('');
+$('#themeChips').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){applyTheme(b.dataset.id); replayCharts();}});
+function setView(v){
+  if(state.preview){state.preview=false;state.screen='login';clearInterval(tick);}
+  state.view=v;
+  $('#vStudent').setAttribute('aria-pressed',v==='student'); $('#vHost').setAttribute('aria-pressed',v==='host');
+  render();
+}
+$('#vStudent').onclick=()=>setView('student'); $('#vHost').onclick=()=>setView('host');
+
+/* ---------- render ---------- */
+function render(){
+  document.body.classList.toggle('calc-open', state.view==='student' && state.screen==='exam' && state.calcOpen);
+  if(state.view==='host') return state.hostIn ? renderDash() : renderHostLogin();
+  if(state.screen==='login') return renderLogin();
+  if(state.screen==='done') return renderDone();
+  renderExam();
+}
+
+function renderLogin(){
+  app.innerHTML = `<section class="view login"><form class="card" id="loginForm" novalidate>
+    <div class="badge-ic">${ic('id')}</div>
+    <h1>Sign in to start</h1>
+    <label for="sid">Student ID<input id="sid" inputmode="numeric" autocomplete="off" placeholder="e.g. 202100417" maxlength="12"></label>
+    <ul class="rules">
+      <li>${ic('one')}<span>You see one question at a time.</span></li>
+      <li>${ic('noback')}<span>Once you continue, you cannot go back to a question.</span></li>
+      <li>${ic('clock')}<span>The timer starts when you begin and does not pause.</span></li>
+      <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
+    </ul>
+    <button class="btn" type="submit">Begin exam ${ic('arrow','arrow')}</button>
+    <span class="muted" style="font-size:13px">Demo: any ID of 6 or more digits works.</span>
+  </form></section>`;
+  $('#loginForm').addEventListener('submit',e=>{
+    e.preventDefault();
+    const v=$('#sid').value.trim();
+    if(!/^\d{6,12}$/.test(v)){const c=$('#loginForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');$('#sid').focus();return;}
+    Object.assign(state,{sid:v,screen:'exam',qi:0,answers:[],left:EXAM_SECONDS});
+    startTimer(); render();
+  });
+}
+
+function fmt(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return [h,m,x].map(n=>String(n).padStart(2,'0')).join(':');}
+function startTimer(){
+  clearInterval(tick);
+  tick=setInterval(()=>{ if(state.left>0) state.left--; paintTimer(); if(state.left===0){clearInterval(tick);finish();} },1000);
+}
+function paintTimer(){ $$('[data-b=time]').forEach(e=>e.textContent=fmt(state.left)); $$('.timer').forEach(e=>e.classList.toggle('low',state.left<300)); }
+
+function renderExam(){
+  const calcBtn = cls => `<button class="${cls}" data-act="calc" aria-pressed="${state.calcOpen}">${ic('calc')} Calculator</button>`;
+  app.innerHTML = `<section class="view">${previewBar()}
+  <div class="strip">
+    <span><span class="lbl">Student ID</span> <strong data-b="sid"></strong></span>
+    <span><span class="lbl">Section <span data-b="secn"></span> of ${ES.length}</span> · <strong data-b="sec"></strong></span>
+    <div class="progress" role="progressbar" aria-label="Exam progress" aria-valuemin="0" aria-valuemax="${EQ.length}"><i data-b="bar"></i></div>
+    <span>Question <strong data-b="qn"></strong> of ${EQ.length}</span>
+    <span class="timer">${ic('clock')}<span data-b="time"></span></span>
+    ${calcBtn('btn ghost')}
+  </div>
+  <div class="exam-grid">
+    <aside class="side" aria-label="Exam status">
+      <svg class="rays" viewBox="0 0 300 300" aria-hidden="true"><g transform="translate(0,300) scale(1,-1)" stroke="#3A1C08" stroke-width="3">${Array.from({length:11},(_,i)=>`<line x1="0" y1="0" x2="520" y2="0" transform="rotate(${i*9})"/>`).join('')}</g></svg>
+      <div class="bigwrap"><span class="slabel">Question</span><div class="big"><span data-b="qn"></span><small> / ${EQ.length}</small></div></div>
+      <div><span class="slabel">Section <span data-b="secn"></span> of ${ES.length}</span><br><strong style="font-size:18px" data-b="sec"></strong><div class="progress" style="margin-top:10px"><i data-b="bar"></i></div></div>
+      <ol class="rail" id="rail"></ol>
+      <div class="idbox"><span class="slabel">Student ID</span><br><strong data-b="sid" style="font-family:var(--mono)"></strong></div>
+      <div>${calcBtn('btn ghost')}</div>
+      <div class="tbox"><span class="slabel">Time left</span><br><span class="timer">${ic('clock')}<span data-b="time"></span></span></div>
+    </aside>
+    <div class="qwrap"><article class="card qcard in" id="qcard" aria-live="polite"></article></div>
+    <aside class="card calc" id="calc" aria-label="Calculator"></aside>
+  </div>
+  <div class="dock">
+    <span>ID <strong data-b="sid"></strong></span>
+    <div class="progress"><i data-b="bar"></i></div><span><strong data-b="qn"></strong> / ${EQ.length}</span>
+    <span class="timer">${ic('clock')}<span data-b="time"></span></span>
+    ${calcBtn('btn white')}
+    <button class="btn" data-act="next" disabled>Continue ${ic('arrow','arrow')}${ic('lock','lockic')}</button>
+  </div></section>`;
+  buildCalc(); paintQuestion(false); paintTimer();
+}
+
+function paintQuestion(animate){
+  const q=EQ[state.qi], card=$('#qcard'); if(!card) return;
+  const fill=()=>{
+    card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span></div>
+    <h1 class="qtext">${esc(q.t)}</h1>
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt" style="--i:${i}"><input type="radio" name="ans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <div class="qfoot"><span class="note">${ic('lock')} You cannot return to this question after you continue.</span>
+    <button class="btn" data-act="next" disabled>${state.qi===EQ.length-1?'Submit exam':'Continue'} <kbd>Enter</kbd>${ic('arrow','arrow')}${ic('lock','lockic')}</button></div>`;
+    card.classList.remove('out'); card.classList.add('in');
+    paintMeta();
+  };
+  if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,280); } else fill();
+}
+function paintMeta(){
+  const q=EQ[state.qi], n=state.qi+1;
+  const set=(k,v)=>$$(`[data-b=${k}]`).forEach(e=>{ if(e.textContent!==String(v)){e.textContent=v; if(k==='qn'&&e.closest('.big')){e.classList.remove('bump');void e.offsetWidth;e.classList.add('bump');}} });
+  set('sid',state.sid); set('sec',ES[q.s]); set('secn',q.s+1); set('qn',n);
+  $$('[data-b=bar]').forEach(e=>e.style.width=(state.qi/EQ.length*100)+'%');
+  $$('.progress[role=progressbar]').forEach(e=>e.setAttribute('aria-valuenow',state.qi));
+  const rail=$('#rail'); if(rail) rail.innerHTML=ES.map((s,i)=>`<li class="${i<q.s?'done':i===q.s?'cur':''}"><span class="n">${i<q.s?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
+  $$('[data-act=next]').forEach(b=>b.disabled=true);
+}
+function selectOpt(i){
+  const opts=$$('.opt'); if(!opts[i]) return;
+  opts.forEach((o,k)=>{o.classList.toggle('sel',k===i); if(k===i) $('input',o).checked=true;});
+  $$('[data-act=next]').forEach(b=>b.disabled=false);
+}
+let advancing=false;
+function next(){
+  const sel=$('.opt.sel input'); if(!sel||advancing) return;
+  advancing=true;
+  state.answers[state.qi]=+sel.value;
+  $$('[data-act=next]').forEach(b=>b.classList.add('locking'));
+  setTimeout(()=>{
+    advancing=false;
+    $$('[data-act=next]').forEach(b=>b.classList.remove('locking'));
+    if(state.qi===EQ.length-1) return finish();
+    state.qi++; paintQuestion(true);
+  }, reduce.matches?0:380);
+}
+function finish(){ clearInterval(tick); state.screen='done'; render(); }
+
+function renderDone(){
+  const answered=state.answers.filter(a=>a!==undefined).length, used=EXAM_SECONDS-state.left;
+  app.innerHTML=`<section class="view done">
+    <svg class="bigcheck" viewBox="0 0 120 120" role="img" aria-label="Submitted"><circle cx="60" cy="60" r="54"/><path d="M36 62l16 16 32-34"/></svg>
+    <h1>Your exam is submitted</h1>
+    <p class="muted" style="margin:0;max-width:460px">Student ${state.sid}, you answered ${answered} of ${EQ.length} questions in ${fmt(used)}. Your answers are locked and have been sent to the department.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div>
+    ${state.preview?`<span class="chip pts">${ic('eye')} Host preview: nothing was recorded</span><button class="btn" data-act="exitpreview">${ic('arrow','arrow')} Back to dashboard</button>`:`<button class="btn ghost" id="again">Restart the demo</button>`}</section>`;
+  const ag=$('#again'); if(ag) ag.onclick=()=>{state.screen='login';render();};
+}
+
+function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
+function startPreview(){ Object.assign(state,{preview:true,view:'student',screen:'exam',sid:'Preview',qi:0,answers:[],left:EXAM_SECONDS}); $('#vStudent').setAttribute('aria-pressed',true); $('#vHost').setAttribute('aria-pressed',false); startTimer(); render(); }
+function exitPreview(){ clearInterval(tick); Object.assign(state,{preview:false,view:'host',screen:'login'}); $('#vStudent').setAttribute('aria-pressed',false); $('#vHost').setAttribute('aria-pressed',true); render(); }
+
+/* ---------- global events ---------- */
+app.addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]'); if(!a) return;
+  if(a.dataset.act==='next') next();
+  if(a.dataset.act==='exitpreview') exitPreview();
+  if(a.dataset.act==='calc'){ state.calcOpen=!state.calcOpen; document.body.classList.toggle('calc-open',state.calcOpen); $$('[data-act=calc]').forEach(b=>b.setAttribute('aria-pressed',state.calcOpen)); }
+});
+app.addEventListener('change',e=>{ if(e.target.name==='ans') selectOpt(+e.target.value); });
+addEventListener('keydown',e=>{
+  if(state.view!=='student'||state.screen!=='exam'||e.ctrlKey||e.metaKey||e.altKey) return;
+  if(e.target.closest('#calc')||e.target.tagName==='INPUT'&&e.target.type!=='radio') return;
+  const i='abcd'.indexOf(e.key.toLowerCase());
+  if(i>=0&&e.key.length===1){selectOpt(i);e.preventDefault();}
+  else if(e.key==='Enter'&&!e.target.closest('button')){next();e.preventDefault();}
+});
+
+/* ---------- calculator (no eval: a small recursive-descent parser) ---------- */
+const calc={expr:'',ans:0,deg:true,res:'0'};
+function calcEval(src,deg,ans){
+  const s=src.replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/√/g,'sqrt').replace(/π/g,'pi').replace(/\s+/g,'');
+  let i=0;
+  const peek=()=>s[i], eat=c=>{if(s[i]===c){i++;return true}return false};
+  const isD=c=>c>='0'&&c<='9'||c==='.';
+  const toRad=x=>deg?x*Math.PI/180:x;
+  const F={sin:x=>Math.sin(toRad(x)),cos:x=>Math.cos(toRad(x)),tan:x=>Math.tan(toRad(x)),log:Math.log10,ln:Math.log,sqrt:Math.sqrt};
+  function expr(){let v=term();for(;;){if(eat('+'))v+=term();else if(eat('-'))v-=term();else return v;}}
+  function term(){let v=unary();for(;;){if(eat('*'))v*=unary();else if(eat('/'))v/=unary();else if(i<s.length&&(peek()==='('||/[a-zA-Z]/.test(peek())||isD(peek())))v*=unary();else return v;}}
+  function unary(){if(eat('-'))return -unary();if(eat('+'))return unary();return power();}
+  function power(){let b=postfix();if(eat('^'))return Math.pow(b,unary());return b;}
+  function postfix(){let v=primary();while(eat('%'))v/=100;return v;}
+  function primary(){
+    if(eat('(')){const v=expr();eat(')');return v;}
+    if(isD(peek()||'')){let j=i;while(isD(s[i]||''))i++;if(s[i]==='E'){i++;if(s[i]==='-'||s[i]==='+')i++;while(s[i]>='0'&&s[i]<='9')i++;}const n=Number(s.slice(j,i).replace('E','e'));if(isNaN(n))throw 0;return n;}
+    const m=/^(sin|cos|tan|log|ln|sqrt|pi|Ans|e)/.exec(s.slice(i));
+    if(!m) throw 0;
+    i+=m[0].length;
+    if(m[0]==='pi')return Math.PI; if(m[0]==='e')return Math.E; if(m[0]==='Ans')return ans;
+    if(eat('(')){const v=expr();eat(')');return F[m[0]](v);}
+    return F[m[0]](unary());
+  }
+  if(!s) return 0;
+  const v=expr(); if(i<s.length||!isFinite(v)) throw 0;
+  return v;
+}
+const fmtNum=v=>{const r=Number(v.toPrecision(10));return Math.abs(r)>=1e10||(r!==0&&Math.abs(r)<1e-6)?r.toExponential(6).replace(/\.?0+e/,'e'):String(r);};
+const KEYS=[['DEG','fn','deg'],['sin','fn','sin('],['cos','fn','cos('],['tan','fn','tan('],['π','fn','π'],
+ ['x²','fn','^2'],['√','fn','√('],['xʸ','fn','^'],['log','fn','log('],['ln','fn','ln('],
+ ['(','fn','('],[')','fn',')'],['EXP','fn','E'],['Ans','fn','Ans'],['DEL','cl','del'],
+ ['7','','7'],['8','','8'],['9','','9'],['÷','op','÷'],['AC','cl','ac'],
+ ['4','','4'],['5','','5'],['6','','6'],['×','op','×'],['%','op','%'],
+ ['1','','1'],['2','','2'],['3','','3'],['−','op','−'],['±','op','neg'],
+ ['0','','0'],['.','','.'],['e','fn','e'],['+','op','+'],['=','eq','eq']];
+function buildCalc(){
+  const el=$('#calc'); if(!el) return;
+  el.innerHTML=`<div class="calc-head"><span>${ic('calc')} Calculator</span><button data-act="calc" aria-label="Hide calculator">Hide</button></div>
+  <div class="disp" aria-live="polite"><div class="expr"><bdi id="cexpr"></bdi></div><div class="res" id="cres">0</div></div>
+  <div class="keys">${KEYS.map(([l,c,v])=>`<button type="button" class="${c}" data-k="${v}"${v==='deg'?' id="degKey" aria-label="Angle unit"':''}>${l}</button>`).join('')}</div>`;
+  el.addEventListener('click',e=>{const b=e.target.closest('[data-k]'); if(b) calcKey(b.dataset.k);});
+  el.addEventListener('keydown',e=>{
+    const map={'*':'×','/':'÷','-':'−','Enter':'eq','=':'eq','Backspace':'del','Escape':'ac'};
+    const k=map[e.key]||(/^[0-9.+()%^]$/.test(e.key)?e.key:null);
+    if(k){e.preventDefault();calcKey(k);const b=$(`[data-k="${CSS.escape(k)}"]`,el);if(b){b.classList.add('hit');setTimeout(()=>b.classList.remove('hit'),120);}}
+  });
+  el.tabIndex=0; paintCalc();
+}
+function calcKey(k){
+  const c=calc;
+  if(k==='ac'){c.expr='';c.res='0';}
+  else if(k==='del'){c.expr=c.expr.replace(/(sin\(|cos\(|tan\(|log\(|ln\(|√\(|Ans|.)$/,'');}
+  else if(k==='deg'){c.deg=!c.deg;}
+  else if(k==='neg'){c.expr=c.expr.startsWith('−(')&&c.expr.endsWith(')')?c.expr.slice(2,-1):c.expr?`−(${c.expr})`:'−';}
+  else if(k==='eq'){
+    try{const v=calcEval(c.expr,c.deg,c.ans);c.ans=v;c.res=fmtNum(v);}catch(_){c.res='Error';}
+    const r=$('#cres'); if(r){r.classList.remove('flash');void r.offsetWidth;r.classList.add('flash');}
+  }
+  else c.expr+=k;
+  paintCalc();
+}
+function paintCalc(){ const e=$('#cexpr'); if(!e) return; e.textContent=calc.expr; $('#cres').textContent=calc.res; $('#degKey').textContent=calc.deg?'DEG':'RAD'; }
+
+/* ---------- host ---------- */
+function renderHostLogin(){
+  app.innerHTML=`<section class="view login"><form class="card" id="hostForm" novalidate>
+    <div class="badge-ic">${ic('shield')}</div>
+    <h1>Host sign-in</h1>
+    <label for="hp">Host password<input id="hp" type="password" autocomplete="off"></label>
+    <button class="btn" type="submit">Open dashboard ${ic('arrow','arrow')}</button>
+    <span class="muted" style="font-size:13px">Demo: type anything. The real app checks a hashed password and locks out repeated wrong attempts.</span>
+  </form></section>`;
+  $('#hostForm').addEventListener('submit',e=>{e.preventDefault(); if(!$('#hp').value){const c=$('#hostForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');return;} state.hostIn=true; render();});
+}
+// deterministic sample data
+function rng(seed){return()=>(seed=(seed*1664525+1013904223)%4294967296)/4294967296;}
+const STUDENTS=(()=>{const r=rng(7),out=[];
+  for(let k=0;k<16;k++){const base=35+r()*50;const sec=SECTIONS.map(()=>Math.max(8,Math.min(100,Math.round(base+(r()-.5)*40))));
+    const score=Math.round(sec.reduce((a,v,i)=>a+v*WEIGHTS[i],0)/100);
+    out.push({id:String(202000100+Math.floor(r()*190000)),sec,score,time:Math.round(70+r()*49),done:k>1,
+      qs:QUESTIONS.map((q,i)=>({ok:r()*100<sec[q.s],t:Math.round(40+r()*260)}))});}
+  return out.sort((a,b)=>(a.done-b.done)||(b.score-a.score));})();
+function stats(){
+  const d=STUDENTS.filter(s=>s.done), sc=d.map(s=>s.score).sort((a,b)=>a-b);
+  const avg=Math.round(sc.reduce((a,b)=>a+b,0)/sc.length), pass=d.filter(s=>s.score>=60).length;
+  const hist=Array(10).fill(0); sc.forEach(v=>hist[Math.min(9,Math.floor(v/10))]++);
+  const secAvg=SECTIONS.map((_,i)=>Math.round(d.reduce((a,s)=>a+s.sec[i],0)/d.length));
+  const tm=Math.round(d.reduce((a,s)=>a+s.time,0)/d.length);
+  return {n:STUDENTS.length,done:d.length,avg,median:sc[Math.floor(sc.length/2)],pass,passPct:Math.round(pass/d.length*100),hist,secAvg,tm,min:sc[0],max:sc[sc.length-1]};
+}
+const hm=m=>`${Math.floor(m/60)}:${String(m%60).padStart(2,'0')}`;
+function renderDash(){
+  const s=stats(), C=2*Math.PI*49;
+  const kpi=(i,icn,l,v,sub,hero)=>`<div class="card kpi${hero?' hero':''}" style="--i:${i}"><div class="kic">${ic(icn)}</div><div><div class="l">${l}</div><div class="v" ${typeof v==='number'?`data-count="${v}" data-suf="${hero===2?'':'%'}"`:''}>${typeof v==='number'?0:v}</div><div class="s">${sub}</div></div></div>`;
+  app.innerHTML=`<section class="view dash">
+  <div class="dash-top"><h1>Session overview</h1><span class="muted">Fall mock · 20 Dec 2026</span><span class="live"><i></i>Live · ${s.n-s.done} still writing</span>
+    <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
+    <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${EQ.length}</span></button>
+    <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
+    <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
+    <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
+  <div class="kpis">
+    ${kpi(0,'target','Average score',s.avg,`Median ${s.median}%`,1)}
+    ${kpi(1,'trophy','Pass rate',s.passPct,`${s.pass} of ${s.done} at 60% or above`)}
+    <div class="card kpi" style="--i:2"><div class="kic">${ic('users')}</div><div><div class="l">Students</div><div class="v" data-count="${s.n}" data-suf="">0</div><div class="s">${s.done} submitted</div></div></div>
+    ${kpi(3,'chart','Score range',`${s.min}–${s.max}%`,'Lowest to highest')}
+    ${kpi(4,'clock','Average time',hm(s.tm),'of 2:00 allowed')}
+  </div>
+  <div class="charts">
+    <div class="card panel"><h2>${ic('chart')} Score distribution <small>students per 10% band</small></h2>
+      <div class="hist" id="hist">${s.hist.map((v,i)=>`<div class="${i>=6?'hi':''}"><span>${v}</span><i style="--i:${i}" data-h="${v/Math.max(...s.hist)*100}"></i></div>`).join('')}</div>
+      <div class="hist-x">${s.hist.map((_,i)=>`<span>${i*10}</span>`).join('')}</div></div>
+    <div class="card panel"><h2>${ic('bolt')} Average by section</h2>
+      <div class="sbars">${SECTIONS.map((n,i)=>`<div class="sbar"><span>${n}</span><div class="tr"><i style="--i:${i}" data-w="${s.secAvg[i]}"></i></div><b>${s.secAvg[i]}%</b></div>`).join('')}</div></div>
+    <div class="card panel"><h2>${ic('trophy')} Pass rate and question weight</h2>
+      <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Pass rate ${s.passPct} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-s.passPct/100)}"/></svg><b>${s.passPct}%</b></div>
+      <div class="tiers"><div>1-point<b>74%</b>correct</div><div>2-point<b>61%</b>correct</div><div>4-point<b>47%</b>correct</div></div></div>
+      <span class="muted" style="font-size:13px">Hardest question: Q7, Digital Systems, 4 points.</span></div>
+  </div>
+  <div class="card tablewrap"><table><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
+    <tbody>${STUDENTS.map((st,i)=>{const hi=st.sec.indexOf(Math.max(...st.sec)),lo=st.sec.indexOf(Math.min(...st.sec));
+      return `<tr style="--i:${i}"><td class="id">${st.id}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
+      <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?SECTIONS[hi]:'—'}</td><td>${st.done?SECTIONS[lo]:'—'}</td>
+      <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
+  </section>`;
+  $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
+  $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview;
+  $('#settingsBtn').onclick=()=>toast(`${ic('gear')} Settings will hold section weights and the 1, 2 and 4 point question mix.`);
+  $('table').addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);});
+  replayCharts();
+}
+function replayCharts(){
+  if(!$('.dash')) return;
+  $$('#hist i').forEach(e=>e.style.height='0'); $$('.sbar i').forEach(e=>e.style.width='0');
+  const fg=$('.ring .fg'); if(fg) fg.style.strokeDashoffset=fg.getAttribute('stroke-dasharray');
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    $$('#hist i').forEach(e=>e.style.height=e.dataset.h+'%'); $$('.sbar i').forEach(e=>e.style.width=e.dataset.w+'%');
+    if(fg) fg.style.strokeDashoffset=fg.dataset.off;
+  }));
+  $$('[data-count]').forEach(e=>{const to=+e.dataset.count,suf=e.dataset.suf; if(reduce.matches){e.textContent=to+suf;return;}
+    const t0=performance.now(); (function step(t){const p=Math.min(1,(t-t0)/900),v=Math.round(to*(1-Math.pow(1-p,3)));e.textContent=v+suf;if(p<1)requestAnimationFrame(step);})(t0);});
+}
+function openDrawer(st){
+  closeDrawer(true);
+  const hi=st.sec.indexOf(Math.max(...st.sec)),lo=st.sec.indexOf(Math.min(...st.sec)), C=2*Math.PI*49;
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Attempt for student ${st.id}">
+    <div class="dhead"><div><span class="chip neutral">${ic('lock')} Read-only record</span><h2 style="margin-top:10px">Student ${st.id}</h2><span class="muted">Submitted · ${hm(st.time)} used</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${st.score} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-st.score/100)}"/></svg><b>${st.score}%</b></div>
+      <div style="display:flex;flex-direction:column;gap:8px"><span class="chip ${st.score>=60?'ok':'bad'}">${ic(st.score>=60?'check':'x')} ${st.score>=60?'Passed':'Below the 60% pass mark'}</span><span class="chip ok">${ic('trophy')} Strongest: ${SECTIONS[hi]}</span><span class="chip bad">${ic('target')} Needs work: ${SECTIONS[lo]}</span></div></div>
+    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">By section</h2><div class="sbars">${SECTIONS.map((n,i)=>`<div class="sbar"><span>${n}</span><div class="tr"><i style="--i:${i}" data-w="${st.sec[i]}"></i></div><b>${st.sec[i]}%</b></div>`).join('')}</div></div>
+    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">Question by question</h2><ol class="qlist">${st.qs.map((q,i)=>`<li style="--i:${i}"><span class="st ${q.ok?'ok':'bad'}">${ic(q.ok?'check':'x')}</span><span><strong>Q${i+1}</strong> · ${SECTIONS[QUESTIONS[i].s]} · ${QUESTIONS[i].p} pt</span><span class="muted">${Math.floor(q.t/60)}m ${q.t%60}s</span></li>`).join('')}</ol></div>
+    <button class="btn ghost" id="dDl">${ic('download')} Download this attempt</button></aside>`;
+  document.body.appendChild(wrap);
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{$$('.sbar i',wrap).forEach(e=>e.style.width=e.dataset.w+'%');const fg=$('.fg',wrap);fg.style.strokeDashoffset=fg.dataset.off;}));
+  $('#dClose').focus();
+  $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  $('#dDl').onclick=()=>toast(`${ic('download')} The real app saves this attempt as a file in the results folder.`);
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+}
+function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduce.matches){w.remove();return;} $('.drawer',w).classList.add('closing'); $('.scrim',w).style.opacity='0'; $('.scrim',w).style.transition='opacity .25s'; setTimeout(()=>w.remove(),250);}
+let toastT; function toast(html){$$('.toast').forEach(t=>t.remove()); const t=document.createElement('div'); t.className='toast'; t.setAttribute('role','status'); t.innerHTML=html; document.body.appendChild(t); clearTimeout(toastT); toastT=setTimeout(()=>t.remove(),4200);}
+
+
+/* ---------- question bank upload ---------- */
+const CSV_HEAD='section,points,question,option_a,option_b,option_c,option_d,correct';
+const CSV_SAMPLE=CSV_HEAD+`
+Circuits,1,"What is the unit of electrical resistance?",Volt,Ohm,Farad,Henry,B
+Circuits,2,"A 12 V source feeds two 6 Ω resistors in series. What current flows?",0.5 A,1 A,2 A,4 A,B
+Electronics,1,"Which device is used as a voltage-controlled switch in digital logic?",MOSFET,Thermistor,Inductor,Varistor,A
+Electronics,4,"A common-emitter stage has gm = 40 mS and RC = 2 kΩ. What is the magnitude of its voltage gain?",20,40,80,160,C
+Signals and Systems,2,"What is the Laplace transform of a unit step?",1,s,1/s,1/s²,C
+Digital Systems,1,"How many select lines does an 8-to-1 multiplexer need?",2,3,4,8,B
+Electromagnetics,2,"Which law gives the EMF induced by a changing magnetic flux?","Faraday's law","Ohm's law","Coulomb's law","Gauss's law",A`;
+function parseCSV(text){
+  const rows=[]; let row=[],cell='',q=false;
+  text=text.replace(/^\uFEFF/,'');
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(q){ if(c==='"'){ if(text[i+1]==='"'){cell+='"';i++;} else q=false; } else cell+=c; }
+    else if(c==='"') q=true;
+    else if(c===','){row.push(cell);cell='';}
+    else if(c==='\n'||c==='\r'){ if(c==='\r'&&text[i+1]==='\n')i++; row.push(cell);cell=''; if(row.some(x=>x.trim()!=='')) rows.push(row); row=[]; }
+    else cell+=c; }
+  row.push(cell); if(row.some(x=>x.trim()!=='')) rows.push(row);
+  return rows;
+}
+function checkBank(text){
+  const rows=parseCSV(text), errs=[], qs=[], secs=[];
+  if(!rows.length) return {errs:['The file is empty.'],qs,secs};
+  const head=rows[0].map(h=>h.trim().toLowerCase());
+  if(head.join(',')!==CSV_HEAD) errs.push('Row 1: the header row must be exactly: '+CSV_HEAD);
+  rows.slice(1).forEach((r,k)=>{ const n=k+2, c=r.map(x=>(x||'').trim());
+    if(c.length<8){errs.push(`Row ${n}: expected 8 columns, found ${c.length}.`);return;}
+    const [sec,pts,t,a,b,cc,d,cor]=c; const p=Number(pts), ai='ABCD'.indexOf(cor.toUpperCase());
+    if(!sec){errs.push(`Row ${n}: section is empty.`);return;}
+    if(![1,2,4].includes(p)){errs.push(`Row ${n}: points must be 1, 2 or 4.`);return;}
+    if(!t||[a,b,cc,d].some(x=>!x)){errs.push(`Row ${n}: the question and all four options are required.`);return;}
+    if(cor.length!==1||ai<0){errs.push(`Row ${n}: correct must be A, B, C or D.`);return;}
+    if(t.length>1000||[a,b,cc,d].some(x=>x.length>300)){errs.push(`Row ${n}: text is too long.`);return;}
+    let si=secs.indexOf(sec); if(si<0){secs.push(sec);si=secs.length-1;}
+    qs.push({s:si,p,t,o:[a,b,cc,d],a:ai}); });
+  if(qs.length>500) errs.push('A bank can hold at most 500 questions.');
+  return {errs,qs,secs};
+}
+let pending=null;
+function openBank(){
+  closeDrawer(true); pending=null;
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Question bank">
+    <div class="dhead"><div><h2>Question bank</h2><span class="muted">Upload the questions before the exam starts. The bank locks once the first student signs in.</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel and Google Sheets can both save as CSV.</p>
+      <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button></div>
+    <div><h3 class="h3">2. Upload it</h3>
+      <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong> or drop it here</span></label>
+      <button class="linkbtn" id="useSample">${ic('bolt')} Try it with a sample file</button></div>
+    <div id="bankOut" aria-live="polite"></div></aside>`;
+  document.body.appendChild(wrap);
+  $('#tpl').textContent=CSV_HEAD+'\nCircuits,2,"Question text",Option A,Option B,Option C,Option D,B';
+  $('#dClose').focus();
+  $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  $('#copyTpl').onclick=()=>navigator.clipboard.writeText(CSV_HEAD).then(()=>toast(`${ic('check')} Header row copied.`),()=>toast('Copy was blocked. Select the text above and copy it.'));
+  const take=(name,text)=>showBank(name,checkBank(text));
+  const read=f=>{ if(!f) return; if(f.size>2e6){showBank(f.name,{errs:['The file is larger than 2 MB.'],qs:[],secs:[]});return;} const r=new FileReader(); r.onload=()=>take(f.name,String(r.result)); r.readAsText(f); };
+  $('#bankFile').onchange=e=>read(e.target.files[0]);
+  const drop=$('#drop');
+  ['dragover','dragenter'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over');}));
+  ['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('over');}));
+  drop.addEventListener('drop',e=>read(e.dataTransfer.files[0]));
+  $('#useSample').onclick=()=>take('sample-questions.csv',CSV_SAMPLE);
+}
+function showBank(name,res){
+  const out=$('#bankOut'); if(!out) return;
+  const ok=!res.errs.length&&res.qs.length>0, total=res.qs.reduce((a,q)=>a+q.p,0);
+  const rows=res.secs.map((s,i)=>{const q=res.qs.filter(x=>x.s===i),n=p=>q.filter(x=>x.p===p).length,pts=q.reduce((a,x)=>a+x.p,0);
+    return `<tr><td>${esc(s)}</td><td>${n(1)}</td><td>${n(2)}</td><td>${n(4)}</td><td><b>${pts}</b></td><td><span class="mini"><i style="width:${total?pts/total*100:0}%"></i></span>${total?Math.round(pts/total*100):0}%</td></tr>`;}).join('');
+  out.innerHTML=`<h3 class="h3">3. Check and confirm</h3>
+    <div class="bankres"><span class="chip ${ok?'ok':'bad'}">${ic(ok?'check':'x')} ${ok?`${res.qs.length} questions read from ${esc(name)}`:`${esc(name)} needs fixing`}</span>
+    ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
+    ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
+    ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
+  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ EQ=res.qs; ES=res.secs; closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${EQ.length} questions in ${ES.length} sections. Try "View as student".`); };
+}
+
+/* ---------- boot (keeps the chosen theme and view across a page update) ---------- */
+function start(d){ if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
+const hot=window.claude&&window.claude.hot;
+if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
+if(hot&&hot.ready) hot.ready(start); else start({});
