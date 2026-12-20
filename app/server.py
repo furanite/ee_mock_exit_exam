@@ -203,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._get_host_attempt(path.rsplit("/", 1)[1])
             if path.startswith("/api/media/") and method == "GET":
                 return self._get_media(path.rsplit("/", 1)[1])
-            if route is None:
+            if route is None or route.__name__ in ("_get_host_attempt", "_get_media"):
                 return self._error(404, "Not found.")
             route()
         except ExamError as exc:

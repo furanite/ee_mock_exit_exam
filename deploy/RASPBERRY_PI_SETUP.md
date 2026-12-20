@@ -47,13 +47,15 @@ Give the Pi a fixed address on the lab network (a DHCP reservation on the router
 ## 5. Run an exam
 
 1. Sign in at `/host`.
-2. **Question bank**: upload the CSV file. A sample is offered for download in that panel.
-3. **Exam settings**: session name, time allowed, pass mark, look, and how many 1, 2 and 4 point questions each section has. If the bank has more questions than that, every student gets a different random pick.
-4. **View as student** to check it. Nothing is recorded in this mode.
-5. **Open the exam**. From here the bank and settings are locked.
-6. Watch the dashboard. If a student's computer fails, use **Allow sign-in again** on their row; without that, a second sign-in with an ID that is already in use is refused.
-7. **Close the exam**, then **Download all results (ZIP)**. The same folder and ZIP are also kept on the Pi in `/var/lib/ee-exam/exports`.
-8. **New session** keeps the bank and settings and starts with no students. Old sessions stay in the database.
+2. **Question bank**: write questions in the built-in editor, or upload a CSV, or a ZIP with one CSV and its pictures. A sample is offered for download in that panel.
+3. **Student list** (optional): upload a CSV with `student_id,name`. Only listed students can then sign in.
+4. **Exam settings**: session name, time allowed, pass mark, look, instructions, formula sheet, and how many 1, 2 and 4 point questions each section has. If the bank has more questions than that, they are picked at random when the exam opens. Every student gets the same picked set unless you turn that off; a separate switch gives each student a different order.
+5. **View as student** to check it. Nothing is recorded in this mode.
+6. **Open the exam**. From here the bank and settings are locked.
+7. Watch the dashboard. Rows are flagged when a student leaves the exam window. **Extra time** adds minutes for one student. If a student's computer fails, use **Allow sign-in again** on their row; without that, a second sign-in with an ID that is already in use is refused.
+8. **Close the exam**, then **Download all results (ZIP)** or **Excel report with charts**. The same folder and ZIP are also kept on the Pi in `/var/lib/ee-exam/exports`.
+9. In **Exam settings** choose what students may see at `/results` (nothing, their scores, or scores with an answer review) and whether `/practice` is open. Students need their ID and the result code shown at the end of their exam.
+10. **New session** keeps the bank and settings and starts with no students. Old sessions stay available under **Past sessions**.
 
 ## 6. Lock the Pi down
 
@@ -85,7 +87,9 @@ Then add `--cert /var/lib/ee-exam/cert.pem --key /var/lib/ee-exam/key.pem` to th
 
 ## 8. Back up
 
-Everything is in `/var/lib/ee-exam` (`exam.sqlite3` plus `exports/`). Copy that folder to a USB stick after each session. SD cards do fail.
+Everything is in `/var/lib/ee-exam` (`exam.sqlite3` plus `exports/`). SD cards do fail, so keep a copy elsewhere.
+
+The app can copy the database and the exports to a USB stick by itself. Mount the stick at a fixed place the `exam` user can write to, for example `/mnt/exam-backup`, then in `/etc/systemd/system/ee-exam.service` add ` --backup-dir /mnt/exam-backup` to the `ExecStart` line and add the same folder to `ReadWritePaths` (`ReadWritePaths=/var/lib/ee-exam /mnt/exam-backup`). Run `sudo systemctl daemon-reload && sudo systemctl restart ee-exam`. A backup is then made every time an exam is closed, and the host screen gets a **Back up now** button that shows the time of the last backup.
 
 ## 9. Update or test
 

@@ -25,6 +25,7 @@ RestrictNamespaces=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 CapabilityBoundingSet=
+# For USB backups add --backup-dir <folder> to ExecStart and the same folder here.
 ReadWritePaths=/var/lib/ee-exam
 UMask=0077
 

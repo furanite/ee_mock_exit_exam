@@ -13,14 +13,27 @@ A mock exit exam for the Electrical Engineering Department, College of Engineeri
 
 ## Features
 
-- Students sign in with their ID and see one question at a time. There is no way back, in the page or on the server.
-- The exam is built per student: for every section the host sets how many 1, 2 and 4 point questions to use, and when the bank has more, they are picked at random.
-- Countdown timer kept by the server, and an on-screen scientific calculator.
-- Every answer is marked automatically the moment it is sent.
-- Host screen behind a password: question bank upload (CSV), exam settings, "View as student" preview, live dashboard (average, median, spread, pass rate, score distribution, section averages, accuracy by question weight, hardest questions), and each student's attempt with strongest and weakest areas.
-- Attempts are read-only. No screen or request can change one, and the database refuses edits to them.
-- One click exports every metric and attempt into a folder and a ZIP of the same folder.
-- Nine looks to choose from. Fonts, icons and logos are all served by the Pi, so no internet is needed.
+For students
+- Sign in with a student ID, read the instructions, then one question at a time. There is no way back, in the page or on the server.
+- Questions can carry a picture and formulas (written as `$...$`, drawn by a copy of KaTeX served from the Pi).
+- Countdown timer kept by the server with warnings at 30, 10, 5 and 1 minutes, an on-screen scientific calculator, a formula sheet and larger or smaller text.
+- After the host releases results: a personal report at `/results` (student ID plus the result code shown at the end of the exam) with section and outcome scores, pacing feedback, an optional answer review and progress across sessions.
+- Practice mode at `/practice` with explanations and section drills. Practice questions are never used in the exam.
+
+For the department
+- Question bank builder in the host screen, or upload a CSV, or a ZIP with one CSV and its pictures. Pictures are optional.
+- For every section the host sets how many 1, 2 and 4 point questions to use. When the bank has more, the questions are picked at random per section and point level. By default every student gets the same picked set; the host can switch on a different order per student, and shuffled A to D options.
+- Optional student list (roster): only listed IDs can sign in, and names appear in the reports.
+- "View as student" preview in which nothing is recorded.
+- Live dashboard: average, median, spread, pass rate, score distribution, section and learning-outcome averages, accuracy by question weight, hardest questions, and each student's attempt with strongest and weakest areas.
+- Invigilation aids: flags when a student leaves the exam window, copies or pastes; extra time for one student; "Allow sign-in again" after a computer failure.
+- Question quality report (how well each question separates strong from weak students), comparison with past sessions, and print layouts that save as PDF from the browser's print dialog.
+- One click exports every metric and attempt into a folder and a ZIP of the same folder, including `results.xlsx`, an Excel workbook with a dashboard of charts and sheets for students, sections, outcomes, questions, answers and invigilation.
+- Optional automatic copy of the database and exports to a USB stick (`--backup-dir`).
+- Every answer is marked automatically the moment it is sent. Attempts are read-only: no screen or request can change one, and the database refuses edits to them.
+- Nine looks to choose from, checked on PC screens from 1366x768 to 2560x1440 and with Windows scaling at 125% and 150%. Fonts, icons and logos are all served by the Pi, so no internet is needed.
+
+The server uses the Python standard library only. Two libraries are bundled in the repository so nothing has to be installed: KaTeX (formulas, MIT licence) in `app/static/vendor` and XlsxWriter (Excel report, BSD licence) in `app/vendor`.
 
 ## Try it on any computer
 
@@ -40,24 +53,26 @@ No networked system can honestly be called impossible to break into, so the app 
 - The host password is stored only as a salted scrypt hash. Five wrong passwords lock host sign-in for 15 minutes.
 - Sessions are random 256-bit tokens kept in HttpOnly, SameSite=Strict cookies; only a hash of each token is stored. Host changes also need a per-session CSRF token and a same-origin check.
 - Students never receive correct answers or scores. The question order, the timer, the no-going-back rule and the marking are all enforced on the server, so editing the page in the browser gains nothing.
-- One attempt per student ID. A second sign-in with an ID that is in use is refused unless the host allows it for that student.
+- One attempt per student ID. A second sign-in with an ID that is in use is refused unless the host allows it for that student. With a student list uploaded, unknown IDs are refused.
+- Results need the student ID and an 8-character code shown only to that student, with a limit on wrong guesses. Pictures are served only to the host and to students whose current question uses them.
+- Uploaded files are checked: size limits, real image types only, and ZIP entries are read by name without unpacking paths to disk.
 - All database queries are parameterised. All text is escaped before display, and a strict Content-Security-Policy blocks inline and outside scripts.
 - Only files listed at start-up can be served, so path tricks cannot reach the database or the code.
 - Request size limits, per-address rate limits and connection time-outs.
 - Database triggers make answers, submitted attempts and the audit log impossible to edit or delete, even for code inside the app.
-- Exported spreadsheets are protected against formula injection.
-- No third-party packages, so there is no supply chain to compromise. The service runs as an unprivileged, sandboxed user.
+- Exported spreadsheets are protected against formula injection (CSV cells are prefixed, and the Excel workbook stores text only, never formulas).
+- Nothing is downloaded or installed at run time; the two bundled libraries are fixed copies in the repository. The service runs as an unprivileged, sandboxed user.
 - Optional HTTPS (see the setup guide).
 
-Known limits: a student ID is the only thing a student types, so a student who knows a classmate's ID could start that classmate's exam before they do; invigilation, or a future roster or PIN feature, covers that. Without HTTPS, traffic on the lab network is not encrypted. Anyone with physical access to the Pi's SD card can read the bank.
+Known limits: a student ID is the only thing a student types, so a student who knows a classmate's ID could start that classmate's exam before they do; invigilation and the student list reduce that, and the host can see every sign-in. Without HTTPS, traffic on the lab network is not encrypted. Anyone with physical access to the Pi's SD card can read the bank.
 
 ## Question bank CSV format
 
 ```
-section,points,question,option_a,option_b,option_c,option_d,correct
-Circuits,2,"Question text",Option A,Option B,Option C,Option D,B
+section,points,question,option_a,option_b,option_c,option_d,correct,image,outcome,explanation,practice
+Circuits,2,"What is $V$ when $I = 2$ A and $R = 5\,\Omega$?",5 V,10 V,2.5 V,7 V,B,fig1.png,LO1 Circuits,"$V = IR$",no
 ```
 
-`points` must be 1, 2 or 4 and `correct` must be A, B, C or D.
+The first eight columns are required. `points` must be 1, 2 or 4 and `correct` must be A, B, C or D. The last four are optional: `image` is the file name of a picture inside the same ZIP, `outcome` is a learning-outcome tag used in the reports, `explanation` is shown in practice mode and in the answer review, and `practice` set to `yes` keeps the question for practice only. The host screen can also download the current bank as a ZIP in this format.
 
 Made by Moinuddeen.
