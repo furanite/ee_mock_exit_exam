@@ -102,11 +102,12 @@ class Base(unittest.TestCase):
         c.csrf = data["csrf"]
         return c
 
-    def open_exam(self, counts=(2, 1, 1), per_level=4, duration=None):
+    def open_exam(self, counts=(2, 1, 1), per_level=4, duration=None, shuffle=False, same_set=False, shuffle_order=True):
         h = self.host()
         status, data, _, _ = h.post("/api/host/bank", raw=make_bank(per_level).encode())
         self.assertEqual((status, data["ok"]), (200, True))
-        settings = {"blueprint": [{"section": s, "counts": list(counts)} for s in SECTIONS]}
+        # the older tests answer by position, so the options are left in file order unless a test asks otherwise
+        settings = {"blueprint": [{"section": s, "counts": list(counts)} for s in SECTIONS], "shuffle": shuffle, "same_set": same_set, "shuffle_order": shuffle_order}
         if duration:
             settings["duration_min"] = duration
         self.assertEqual(h.post("/api/host/settings", settings)[0], 200)
@@ -229,7 +230,7 @@ class StudentFlow(Base):
     def test_students_never_receive_answers_and_cannot_reach_host_data(self):
         self.open_exam()
         c, state = self.student("202100417")
-        self.assertEqual(sorted(state), sorted(["student_id", "total", "theme", "status", "n", "seconds_left", "sections", "section", "points", "text", "options"]))
+        self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "sections", "section", "points", "text", "options"]))
         for path in ("/api/host/overview", "/api/host/attempt/1", "/api/host/preview"):
             self.assertEqual(c.get(path)[0], 401, path)
         for path in ("/api/host/open", "/api/host/close", "/api/host/export", "/api/host/settings", "/api/host/bank", "/api/host/session", "/api/host/password"):
@@ -329,7 +330,7 @@ class HostSide(Base):
         self.assertTrue(data["errors"][0].startswith("Row 2"))
         self.assertEqual(h.post("/api/host/bank", raw=b"\xff\xfe\x00bad")[0], 400)
         try:  # the server answers 413 and hangs up without reading the oversized body
-            self.assertEqual(h.post("/api/host/bank", raw=b"x" * (3 * 1024 * 1024 + 1))[0], 413)
+            self.assertEqual(h.post("/api/host/bank", raw=b"x" * (exam_server.MAX_BANK + 1))[0], 413)
         except (BrokenPipeError, ConnectionResetError):
             pass
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM questions").fetchone()["n"], 0)
@@ -346,7 +347,7 @@ class HostSide(Base):
         status, data, payload, _ = h.get("/api/host/preview")
         self.assertEqual(status, 200)
         self.assertEqual(len(data["questions"]), 12)
-        self.assertNotIn(b"correct", payload)
+        self.assertEqual(sorted(data["questions"][0]), ["image", "options", "points", "section", "text"])
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM attempts").fetchone()["n"], 0)
 
     def test_closing_the_exam_submits_everyone_and_blocks_new_sign_ins(self):
@@ -407,7 +408,7 @@ class Records(Base):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "exports", name)))
         zf = zipfile.ZipFile(io.BytesIO(payload))
         names = sorted(n.split("/", 1)[1] for n in zf.namelist())
-        self.assertEqual(names, ["attempts/202100417.csv", "attempts/202100418.csv", "questions.csv", "sections.csv", "students.csv", "summary.csv", "summary.json"])
+        self.assertEqual(names, ["attempts/202100417.csv", "attempts/202100418.csv", "outcomes.csv", "questions.csv", "sections.csv", "students.csv", "summary.csv", "summary.json"])
         on_disk = sorted(os.path.relpath(os.path.join(r, f), folder).replace(os.sep, "/") for r, _, fs in os.walk(folder) for f in fs)
         self.assertEqual(on_disk, names)
         rows = list(csv.DictReader(io.StringIO(zf.read(name[:-4] + "/students.csv").decode("utf-8-sig"))))
@@ -491,6 +492,376 @@ class Hardening(Base):
         rows = self.exam.db.execute("SELECT COUNT(*) n FROM attempts WHERE status='submitted'").fetchone()["n"]
         self.assertEqual(rows, 40)
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM answers").fetchone()["n"], 40 * 9)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def make_zip(rows, files, header=None):
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(header or exam_core.CSV_HEADER + exam_core.CSV_OPTIONAL)
+    w.writerows(rows)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("questions.csv", out.getvalue())
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def rich_bank():
+    """Six exam questions per section (one with a picture) plus practice questions with explanations."""
+    rows = []
+    for section in SECTIONS:
+        for k in range(6):
+            rows.append([section, 1, "%s exam %d: $V = IR$" % (section, k), "wrong", "right", "wrong 2", "wrong 3", "B", "circuit.png" if k == 0 else "", "LO-%s" % section[0], "", ""])
+        for k in range(4):
+            rows.append([section, 2, "%s practice %d" % (section, k), "right", "w1", "w2", "w3", "A", "practice.png" if k == 0 else "", "LO-%s" % section[0], "Because it is right.", "yes"])
+    return make_zip(rows, {"circuit.png": PNG, "pics/practice.png": PNG, "unused.png": PNG})
+
+
+class SameQuestionsForEveryone(Base):
+    def test_everyone_gets_the_same_random_set_and_the_order_can_differ(self):
+        h = self.open_exam(counts=(2, 1, 1), per_level=6, same_set=True, shuffle_order=True)
+        sets, orders = set(), set()
+        for k in range(8):
+            self.student("20210%04d" % k)
+        for st in h.get("/api/host/overview")[1]["students"]:
+            items = h.get("/api/host/attempt/%d" % st["id"])[1]["items"]
+            sets.add(frozenset(i["qid"] for i in items))
+            orders.add(tuple(i["qid"] for i in items))
+            self.assertEqual([i["section"] for i in items], [s for s in SECTIONS for _ in range(4)])
+            for section in SECTIONS:
+                for points, want in zip((1, 2, 4), (2, 1, 1)):
+                    self.assertEqual(sum(1 for i in items if i["section"] == section and i["points"] == points), want)
+        self.assertEqual(len(sets), 1)          # the same 12 questions for all eight students
+        self.assertGreater(len(orders), 1)      # but not in the same order
+
+    def test_order_toggle_off_gives_everyone_the_same_order(self):
+        h = self.open_exam(counts=(2, 1, 1), per_level=6, same_set=True, shuffle_order=False)
+        orders = set()
+        for k in range(6):
+            self.student("20210%04d" % k)
+        for st in h.get("/api/host/overview")[1]["students"]:
+            orders.add(tuple(i["qid"] for i in h.get("/api/host/attempt/%d" % st["id"])[1]["items"]))
+        self.assertEqual(len(orders), 1)
+
+    def test_the_shared_set_is_a_random_pick_from_the_bank(self):
+        picks = set()
+        for _ in range(4):
+            h = self.open_exam(counts=(1, 0, 0), per_level=8, same_set=True)
+            self.student("202100417")
+            st = h.get("/api/host/overview")[1]["students"][0]
+            picks.add(frozenset(i["text"] for i in h.get("/api/host/attempt/%d" % st["id"])[1]["items"]))
+            h.post("/api/host/close")
+            h.post("/api/host/session", {"name": "again"})
+        self.assertGreater(len(picks), 1)
+
+    def test_shuffled_options_are_still_marked_correctly(self):
+        h = self.open_exam(counts=(2, 1, 1), per_level=4, shuffle=True)
+        c, state = self.student("202100417")
+        seen_positions = set()
+        while state["status"] == "active":
+            seen_positions.add(state["options"].index("right"))
+            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": state["options"].index("right")})
+        st = h.get("/api/host/overview")[1]["students"][0]
+        self.assertEqual((st["percent"], st["correct"]), (100.0, 12))
+        self.assertGreater(len(seen_positions), 1)
+
+
+class BankFeatures(Base):
+    def test_zip_bank_with_pictures_tags_and_practice_questions(self):
+        h = self.host()
+        _, data, _, _ = h.post("/api/host/bank", raw=rich_bank())
+        self.assertEqual((data["ok"], data["count"], data["practice"], data["images"]), (True, 18, 12, 2))
+        ov = h.get("/api/host/overview")[1]
+        self.assertEqual((ov["bank"]["questions"], ov["bank"]["practice_questions"], ov["bank"]["images"]), (18, 12, 2))
+        # practice questions are never part of the exam
+        self.assertEqual(ov["bank"]["exam_questions"], 18)
+
+    def test_pictures_are_optional_and_plain_csv_still_works(self):
+        h = self.host()
+        self.assertTrue(h.post("/api/host/bank", raw=make_bank(2).encode())[1]["ok"])
+        self.assertEqual(h.get("/api/host/overview")[1]["bank"]["images"], 0)
+
+    def test_bad_zip_uploads(self):
+        h = self.host()
+        row = ["Circuits", 1, "Q", "a", "b", "c", "d", "A"]
+        cases = {
+            "not in the ZIP": make_zip([row + ["missing.png", "", "", ""]], {}),
+            "not a PNG": make_zip([row + ["fake.png", "", "", ""]], {"fake.png": b"<script>alert(1)</script>"}),
+            "larger than 2 MB": make_zip([row + ["big.png", "", "", ""]], {"big.png": PNG + b"0" * (2 * 1024 * 1024)}),
+            "exactly one CSV": make_zip([row + ["", "", "", ""]], {"second.csv": "x"}),
+            "header row": make_zip([row + ["x"]], {}, header=exam_core.CSV_HEADER + ["bogus"]),
+            "damaged": b"PK\x03\x04 this is not a zip",
+        }
+        for expect, payload in cases.items():
+            _, data, _, _ = h.post("/api/host/bank", raw=payload)
+            self.assertFalse(data["ok"], expect)
+            self.assertIn(expect, " ".join(data["errors"]), expect)
+        # a picture named in a plain CSV explains what to do
+        plain = ",".join(exam_core.CSV_HEADER + ["image"]) + "\nCircuits,1,Q,a,b,c,d,A,pic.png\n"
+        self.assertIn("ZIP", h.post("/api/host/bank", raw=plain.encode())[1]["errors"][0])
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM questions").fetchone()["n"], 0)
+
+    def test_pictures_are_only_served_to_people_who_may_see_them(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=rich_bank())
+        h.post("/api/host/settings", {"shuffle_order": False, "blueprint": [{"section": s, "counts": [6, 0, 0]} for s in SECTIONS]})
+        ids = {r["name"]: r["id"] for r in self.exam.db.execute("SELECT id, name FROM images")}
+        anon = Client(self.port)
+        for image_id in ids.values():
+            self.assertEqual(anon.get("/api/media/%d" % image_id)[0], 404)      # nobody outside sees pictures before the exam
+        self.assertEqual(h.get("/api/media/%d" % ids["circuit.png"])[3]["Content-Type"], "image/png")
+        h.post("/api/host/open")
+        c, state = self.student("202100417")
+        with_picture = None
+        while state["status"] == "active":
+            if state["image"]:
+                with_picture = state["image"]
+                self.assertEqual(c.get("/api/media/%d" % state["image"])[0], 200)
+            elif with_picture:
+                self.assertEqual(c.get("/api/media/%d" % with_picture)[0], 404)  # not the question on screen any more
+            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": 0})
+        self.assertIsNotNone(with_picture)
+        self.assertEqual(c.get("/api/media/%d" % ids["practice.png"])[0], 404)
+        for bad in ("0", "999999", "abc", "1%20OR%201=1", "../1"):
+            self.assertEqual(c.get("/api/media/" + bad)[0], 404, bad)
+
+    def test_question_editor(self):
+        h = self.host()
+        q = {"section": "Circuits", "points": 2, "text": "What is $V$ across 2 Ω at 3 A?", "options": ["6 V", "5 V", "1.5 V", "0.67 V"], "correct": 0, "outcome": "LO1", "explanation": "V = IR", "practice": False}
+        status, data, _, _ = h.post("/api/host/question", {"question": q})
+        self.assertEqual(status, 200)
+        qid = data["id"]
+        h.post("/api/host/question", {"question": dict(q, text="Second")})
+        h.post("/api/host/question", {"question": dict(q, text="Practice one", practice=True)})
+        ov = h.get("/api/host/overview")[1]
+        self.assertEqual((ov["bank"]["questions"], ov["bank"]["exam_questions"], ov["bank"]["practice_questions"]), (2, 2, 1))
+        # edit, attach a picture, remove it again
+        self.assertEqual(h.post("/api/host/question", {"id": qid, "question": dict(q, points=4, correct=1)})[0], 200)
+        self.assertEqual(h.post("/api/host/question-image?id=%d" % qid, raw=PNG)[0], 200)
+        listed = {x["id"]: x for x in h.get("/api/host/questions")[1]["questions"]}
+        self.assertEqual((listed[qid]["points"], listed[qid]["correct"], bool(listed[qid]["image"])), (4, 1, True))
+        self.assertEqual(h.post("/api/host/question-image?id=%d" % qid, raw=b"GIF89a<script>")[0], 200)   # judged by content: a real GIF header
+        self.assertEqual(h.post("/api/host/question-image?id=%d" % qid, raw=b"<svg onload=alert(1)>")[0], 400)
+        self.assertEqual(h.post("/api/host/question-image?id=%d" % qid, raw=b"")[0], 200)
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM images").fetchone()["n"], 0)
+        # invalid questions
+        for bad in (dict(q, points=3), dict(q, correct=4), dict(q, options=["a", "b", "c"]), dict(q, text=""), dict(q, section="x" * 61), dict(q, options=["a", "b", "c", ""]), "x", None):
+            self.assertEqual(h.post("/api/host/question", {"question": bad})[0], 400, bad)
+        # the bank downloads as a ZIP that uploads again unchanged
+        _, _, payload, headers = h.get("/api/host/bank-download")
+        self.assertEqual(headers["Content-Type"], "application/zip")
+        self.assertEqual(h.post("/api/host/question", {"id": qid, "delete": True})[0], 200)
+        self.assertEqual(h.get("/api/host/overview")[1]["bank"]["questions"], 1)
+        _, data, _, _ = h.post("/api/host/bank", raw=payload)
+        self.assertEqual((data["ok"], data["count"], data["practice"]), (True, 2, 1))
+        # locked after opening; students can never reach the editor
+        h.post("/api/host/open")
+        self.assertEqual(h.post("/api/host/question", {"question": q})[0], 409)
+        self.assertEqual(h.post("/api/host/question", {"id": 1, "delete": True})[0], 409)
+        c, _ = self.student("202100417")
+        self.assertEqual(c.get("/api/host/questions")[0], 401)
+        self.assertEqual(c.get("/api/host/bank-download")[0], 401)
+        self.assertEqual(c.post("/api/host/question", {"question": q})[0], 401)
+
+
+class RosterAndInvigilation(Base):
+    def test_roster_limits_who_can_sign_in_and_adds_names(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=make_bank(2).encode())
+        _, data, _, _ = h.post("/api/host/roster", raw="student_id,name\n202100417,Sara Ahmed\n202100418,\"=HYPERLINK(1)\"\n".encode())
+        self.assertEqual((data["ok"], data["count"]), (True, 2))
+        bad = h.post("/api/host/roster", raw=b"student_id,name\nabc,X\n202100417,A\n202100417,B\n")[1]
+        self.assertEqual((bad["ok"], len(bad["errors"])), (False, 2))
+        h.post("/api/host/open")
+        self.assertEqual(Client(self.port).post("/api/student/login", {"student_id": "202199999"})[0], 403)
+        c, state = self.student("202100417")
+        self.assertEqual(state["name"], "Sara Ahmed")
+        self.assertEqual(h.get("/api/host/overview")[1]["students"][0]["name"], "Sara Ahmed")
+        # a student who already started cannot be dropped from the list
+        self.assertFalse(h.post("/api/host/roster", raw=b"student_id,name\n202100418,B\n")[1]["ok"])
+        self.assertEqual(c.post("/api/host/roster", raw=b"student_id,name\n")[0], 401)
+
+    def test_extra_time_for_one_student(self):
+        h = self.open_exam(duration=10)
+        c, state = self.student("202100417")
+        self.student("202100418")
+        ids = {s["student_id"]: s["id"] for s in h.get("/api/host/overview")[1]["students"]}
+        self.assertEqual(h.post("/api/host/extra-time", {"id": ids["202100417"], "minutes": 15})[0], 200)
+        self.assertGreater(c.get("/api/student/state")[1]["seconds_left"], 24 * 60)
+        rows = {r["student_id"]: r for r in self.exam.db.execute("SELECT student_id, deadline - started_at d FROM attempts")}
+        self.assertEqual((round(rows["202100417"]["d"]), round(rows["202100418"]["d"])), (1500, 600))
+        for bad in (0, -5, 121, "5", None, 2.5, True):
+            self.assertEqual(h.post("/api/host/extra-time", {"id": ids["202100417"], "minutes": bad})[0], 400, bad)
+        self.assertEqual(c.post("/api/host/extra-time", {"id": ids["202100417"], "minutes": 60})[0], 401)   # students cannot give themselves time
+        self.assertEqual(h.post("/api/host/extra-time", {"id": 999, "minutes": 5})[0], 404)
+
+    def test_leaving_the_window_is_recorded_and_cannot_be_erased(self):
+        h = self.open_exam()
+        c, _ = self.student("202100417")
+        for kind in ("left_window", "returned", "left_window", "copy", "fullscreen_exit"):
+            self.assertEqual(c.post("/api/student/event", {"type": kind})[0], 200)
+        self.assertEqual(c.post("/api/student/event", {"type": "<script>"})[0], 400)
+        self.assertEqual(Client(self.port).post("/api/student/event", {"type": "left_window"})[0], 401)
+        st = h.get("/api/host/overview")[1]["students"][0]
+        self.assertEqual(st["flags"], {"left_window": 2, "fullscreen_exit": 1, "copy_paste": 1})
+        self.assertEqual(len(h.get("/api/host/attempt/%d" % st["id"])[1]["events"]), 5)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.exam.db.execute("DELETE FROM events")
+        for _ in range(450):        # a flood cannot fill the disk
+            self.exam.student_event(c.cookies["sx"], "left_window")
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM events").fetchone()["n"], 400)
+
+
+class ResultsAndPractice(Base):
+    def sit(self, sid, right):
+        """Take the 18-question exam from rich_bank, answering the first `right` questions correctly."""
+        c, state = self.student(sid)
+        while state["status"] == "active":
+            ok = state["n"] <= right
+            choice = state["options"].index("right") if ok else (state["options"].index("right") + 1) % 4
+            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": choice})
+        return state["result_code"]
+
+    def prepare(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=rich_bank())
+        h.post("/api/host/open")
+        codes = {sid: self.sit(sid, right) for sid, right in (("202100417", 18), ("202100418", 9), ("202100419", 3))}
+        return h, codes
+
+    def test_results_stay_hidden_until_released_and_need_the_code(self):
+        h, codes = self.prepare()
+        self.assertEqual(len(codes["202100417"]), 8)
+        self.assertEqual(h.post("/api/host/settings", {"release": "summary"})[0], 409)       # not while the exam is open
+        h.post("/api/host/close")
+        c = Client(self.port)
+        status, data, _, _ = c.post("/api/results/login", {"student_id": "202100417", "code": codes["202100417"]})
+        self.assertEqual((status, data["report"], data["history"]), (200, None, []))          # signed in, but nothing released
+        self.assertEqual(h.post("/api/host/settings", {"release": "summary"})[0], 200)
+        report = c.get("/api/results")[1]["report"]
+        self.assertEqual((report["percent"], report["passed"], report["review"]), (100.0, True, False))
+        self.assertEqual(len(report["items"]), 18)
+        self.assertNotIn("text", report["items"][0])                                          # summary: no questions or answers
+        self.assertNotIn("correct", report["items"][0])
+        self.assertEqual(report["outcomes"][0]["outcome"], "LO-C")
+        self.assertEqual(report["cohort"]["students"], 3)
+        # wrong code, someone else's code, no cookie
+        other = Client(self.port)
+        self.assertEqual(other.post("/api/results/login", {"student_id": "202100417", "code": codes["202100418"]})[0], 401)
+        self.assertEqual(other.post("/api/results/login", {"student_id": "202100417", "code": ""})[0], 401)
+        self.assertEqual(other.get("/api/results")[0], 401)
+        other.cookies["rx"] = "202100417.9999999999." + "0" * 64
+        self.assertEqual(other.get("/api/results")[0], 401)                                   # a forged token is refused
+
+    def test_review_mode_shows_answers_explanations_and_pictures(self):
+        h, codes = self.prepare()
+        h.post("/api/host/close")
+        h.post("/api/host/settings", {"release": "review"})
+        c = Client(self.port)
+        c.post("/api/results/login", {"student_id": "202100418", "code": codes["202100418"].lower()})
+        report = c.get("/api/results")[1]["report"]
+        self.assertTrue(report["review"])
+        item = report["items"][0]
+        self.assertEqual(item["options"][item["correct"]], "right")
+        pictures = [i["image"] for i in report["items"] if i["image"]]
+        self.assertEqual(c.get("/api/media/%d" % pictures[0])[0], 200)
+        self.assertEqual(Client(self.port).get("/api/media/%d" % pictures[0])[0], 404)
+        h.post("/api/host/settings", {"release": "none"})                                     # the host can take results back
+        self.assertIsNone(c.get("/api/results")[1]["report"])
+        self.assertEqual(c.get("/api/media/%d" % pictures[0])[0], 404)
+
+    def test_result_code_guessing_is_locked_out(self):
+        h, codes = self.prepare()
+        c = Client(self.port)
+        for _ in range(5):
+            self.assertEqual(c.post("/api/results/login", {"student_id": "202100417", "code": "AAAAAAAA"})[0], 401)
+        self.assertEqual(c.post("/api/results/login", {"student_id": "202100417", "code": codes["202100417"]})[0], 429)
+
+    def test_practice_mode(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=rich_bank())
+        c = Client(self.port)
+        self.assertEqual(c.post("/api/practice/info", {"student_id": "202100417"})[0], 403)   # off until the host turns it on
+        self.assertEqual(h.post("/api/host/settings", {"practice_open": True})[0], 200)
+        self.assertTrue(c.get("/api/info")[1]["practice"])
+        info = c.post("/api/practice/info", {"student_id": "202100417"})[1]
+        self.assertEqual([(s["section"], s["count"]) for s in info["sections"]], [(s, 4) for s in SECTIONS])
+        qs = c.post("/api/practice/start", {"student_id": "202100417", "section": "Electronics", "count": 3})[1]["questions"]
+        self.assertEqual((len(qs), {q["section"] for q in qs}), (3, {"Electronics"}))
+        self.assertNotIn("correct", qs[0])
+        self.assertTrue(all("practice" in q["text"] for q in qs))                             # never an exam question
+        res = c.post("/api/practice/check", {"student_id": "202100417", "id": qs[0]["id"], "choice": 0})[1]
+        self.assertEqual(res, {"is_correct": True, "correct": 0, "explanation": "Because it is right."})
+        c.post("/api/practice/check", {"student_id": "202100417", "id": qs[1]["id"], "choice": 2})
+        summary = c.post("/api/practice/info", {"student_id": "202100417"})[1]["summary"]
+        self.assertEqual(summary, [{"section": "Electronics", "answered": 2, "correct": 1, "percent": 50}])
+        # the practice checker must never reveal the answer to an exam question
+        exam_q = self.exam.db.execute("SELECT id FROM questions WHERE practice=0 LIMIT 1").fetchone()["id"]
+        self.assertEqual(c.post("/api/practice/check", {"student_id": "202100417", "id": exam_q, "choice": 0})[0], 404)
+        for bad in ({"student_id": "abc", "count": 5}, {"student_id": "202100417", "count": 0}, {"student_id": "202100417", "count": 5, "section": "Nope"}, {"student_id": "202100417", "count": 5, "section": 7}):
+            self.assertIn(c.post("/api/practice/start", bad)[0], (400, 404), bad)
+        pic = [q for q in c.post("/api/practice/start", {"student_id": "202100417", "section": None, "count": 50})[1]["questions"] if q["image"]][0]
+        self.assertEqual(c.get("/api/media/%d" % pic["image"])[0], 200)
+        # practice shuts while an exam is running
+        h.post("/api/host/open")
+        self.assertEqual(c.post("/api/practice/start", {"student_id": "202100417", "section": None, "count": 5})[0], 403)
+        self.assertEqual(c.post("/api/practice/check", {"student_id": "202100417", "id": qs[0]["id"], "choice": 0})[0], 403)
+        self.assertEqual(c.get("/api/media/%d" % pic["image"])[0], 404)
+
+    def test_history_quality_report_and_old_session_export(self):
+        h, _ = self.prepare()
+        for k in range(6):
+            self.sit("20210050%d" % k, 18 if k < 3 else 2)
+        ov = h.get("/api/host/overview")[1]
+        self.assertEqual(ov["outcomes"][0]["outcome"], "LO-C")
+        self.assertTrue(all("discrimination" in i and "flags" in i for i in ov["item_analysis"]))
+        self.assertTrue(any(i["discrimination"] is not None for i in ov["item_analysis"]))
+        h.post("/api/host/close")
+        first = ov["session"]["id"]
+        h.post("/api/host/session", {"name": "Second mock"})
+        sessions = h.get("/api/host/history")[1]["sessions"]
+        self.assertEqual([(s["name"], s["stats"]["students"]) for s in sessions], [("Mock Exit Exam", 9), ("Second mock", 0)])
+        self.assertEqual(h.get("/api/host/session-overview?id=%d" % first)[1]["stats"]["students"], 9)
+        status, _, payload, headers = h.post("/api/host/export", {"session": first})
+        self.assertEqual(status, 200)
+        names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
+        self.assertEqual(sum(1 for n in names if "/attempts/" in n), 9)
+        self.assertEqual(h.post("/api/host/export", {"session": 999})[0], 404)
+        self.assertEqual(h.get("/api/host/session-overview?id=abc")[0], 404)
+
+
+class Backup(Base):
+    def test_backup_copies_the_database_and_exports(self):
+        usb = tempfile.mkdtemp()
+        try:
+            self.exam.backup_dir = usb
+            h = self.open_exam(counts=(1, 0, 0))
+            self.student("202100417")
+            _, data, _, _ = h.post("/api/host/close")
+            self.assertTrue(data["backup"]["ok"], data)
+            folder = os.path.join(usb, "ee-exam-backup")
+            copies = [f for f in os.listdir(folder) if f.endswith(".sqlite3")]
+            self.assertEqual(len(copies), 1)
+            copy = sqlite3.connect(os.path.join(folder, copies[0]))
+            self.assertEqual(copy.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+            copy.close()
+            self.assertTrue(any(f.endswith(".zip") for f in os.listdir(os.path.join(folder, "exports"))))
+            self.assertTrue(h.get("/api/host/overview")[1]["backup"]["last"]["ok"])
+            # a missing USB stick is reported, not ignored
+            self.exam.backup_dir = os.path.join(usb, "not-there")
+            result = h.post("/api/host/backup")[1]
+            self.assertFalse(result["ok"])
+            self.assertIn("USB", result["message"])
+        finally:
+            shutil.rmtree(usb, ignore_errors=True)
+
+    def test_backup_without_a_folder_explains_what_to_do(self):
+        h = self.host()
+        self.assertEqual(h.post("/api/host/backup")[0], 409)
 
 
 if __name__ == "__main__":

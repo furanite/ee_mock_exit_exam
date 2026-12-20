@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import statistics
 import threading
@@ -19,6 +20,20 @@ import zipfile
 POINT_LEVELS = (1, 2, 4)
 THEMES = ("A", "B", "C", "E", "F", "G", "H", "I", "J")
 CSV_HEADER = ["section", "points", "question", "option_a", "option_b", "option_c", "option_d", "correct"]
+CSV_OPTIONAL = ["image", "outcome", "explanation", "practice"]
+RELEASE_LEVELS = ("none", "summary", "review")
+EVENT_TYPES = ("left_window", "returned", "fullscreen_exit", "copy", "paste")
+IMAGE_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
+MAX_IMAGE = 2 * 1024 * 1024
+MAX_ZIP_UNPACKED = 60 * 1024 * 1024
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I, so codes are easy to copy by hand
+FORMULA_IMAGE = "__formula__"
+DEFAULT_INSTRUCTIONS = """This is a mock of the exit exam. Treat it like the real one.
+You will see one question at a time. Once you continue, you cannot go back.
+The timer starts when you press Start and does not pause.
+Every question has four options and exactly one correct answer. There is no penalty for a wrong answer, so answer every question.
+Use only the on-screen calculator and the formula sheet. Phones, notes and other websites are not allowed.
+Stay in this window until you submit. Leaving the exam window is reported to the invigilator."""
 STUDENT_ID_RE = re.compile(r"^[0-9]{5,12}$")
 MAX_QUESTIONS = 2000
 _rng = secrets.SystemRandom()
@@ -28,20 +43,37 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at REAL NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('draft','open','closed')),
-  duration_min INTEGER NOT NULL, pass_mark INTEGER NOT NULL, theme TEXT NOT NULL, blueprint TEXT NOT NULL);
+  duration_min INTEGER NOT NULL, pass_mark INTEGER NOT NULL, theme TEXT NOT NULL, blueprint TEXT NOT NULL,
+  shuffle INTEGER NOT NULL DEFAULT 1, instructions TEXT NOT NULL DEFAULT '', formula_text TEXT NOT NULL DEFAULT '',
+  release TEXT NOT NULL DEFAULT 'none' CHECK (release IN ('none','summary','review')), practice_open INTEGER NOT NULL DEFAULT 0,
+  same_set INTEGER NOT NULL DEFAULT 1, shuffle_order INTEGER NOT NULL DEFAULT 1, fixed_draw TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id),
   section TEXT NOT NULL, points INTEGER NOT NULL CHECK (points IN (1,2,4)), text TEXT NOT NULL,
   a TEXT NOT NULL, b TEXT NOT NULL, c TEXT NOT NULL, d TEXT NOT NULL,
-  correct INTEGER NOT NULL CHECK (correct BETWEEN 0 AND 3));
+  correct INTEGER NOT NULL CHECK (correct BETWEEN 0 AND 3),
+  image TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '', explanation TEXT NOT NULL DEFAULT '', practice INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id), name TEXT NOT NULL,
+  mime TEXT NOT NULL, data BLOB NOT NULL, UNIQUE (session_id, name));
+CREATE TABLE IF NOT EXISTS roster (
+  session_id INTEGER NOT NULL REFERENCES sessions(id), student_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (session_id, student_id));
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id),
   student_id TEXT NOT NULL, started_at REAL NOT NULL, deadline REAL NOT NULL, submitted_at REAL,
   status TEXT NOT NULL CHECK (status IN ('active','submitted')), pos INTEGER NOT NULL DEFAULT 0,
-  q_started_at REAL NOT NULL, token_hash TEXT NOT NULL, resume_ok INTEGER NOT NULL DEFAULT 0, UNIQUE (session_id, student_id));
+  q_started_at REAL NOT NULL, token_hash TEXT NOT NULL, resume_ok INTEGER NOT NULL DEFAULT 0,
+  result_code TEXT NOT NULL DEFAULT '', extra_seconds INTEGER NOT NULL DEFAULT 0, UNIQUE (session_id, student_id));
 CREATE TABLE IF NOT EXISTS attempt_questions (
   attempt_id INTEGER NOT NULL REFERENCES attempts(id), pos INTEGER NOT NULL,
-  question_id INTEGER NOT NULL REFERENCES questions(id), PRIMARY KEY (attempt_id, pos));
+  question_id INTEGER NOT NULL REFERENCES questions(id), perm TEXT NOT NULL DEFAULT '0123', PRIMARY KEY (attempt_id, pos));
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id INTEGER NOT NULL REFERENCES attempts(id), at REAL NOT NULL, type TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS practice_answers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, student_id TEXT NOT NULL, at REAL NOT NULL, section TEXT NOT NULL, outcome TEXT NOT NULL,
+  points INTEGER NOT NULL, is_correct INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS practice_by_student ON practice_answers (student_id);
+CREATE INDEX IF NOT EXISTS events_by_attempt ON events (attempt_id);
 CREATE TABLE IF NOT EXISTS answers (
   attempt_id INTEGER NOT NULL REFERENCES attempts(id), pos INTEGER NOT NULL, choice INTEGER NOT NULL CHECK (choice BETWEEN 0 AND 3),
   is_correct INTEGER NOT NULL, points_awarded INTEGER NOT NULL, answered_at REAL NOT NULL, seconds REAL NOT NULL,
@@ -66,6 +98,8 @@ CREATE TRIGGER IF NOT EXISTS questions_used_no_update BEFORE UPDATE ON questions
 CREATE TRIGGER IF NOT EXISTS questions_used_no_delete BEFORE DELETE ON questions
   WHEN EXISTS (SELECT 1 FROM attempt_questions WHERE question_id = OLD.id)
   BEGIN SELECT RAISE(ABORT, 'question is in use'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are read-only'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are read-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit log is read-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit log is read-only'); END;
 """
@@ -100,8 +134,23 @@ def verify_password(password, stored):
     return hmac.compare_digest(candidate, digest_hex)
 
 
-def parse_bank_csv(text):
-    """Validate an uploaded question bank. Returns (questions, errors)."""
+def _decode_csv(data):
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ExamError("Save the file as CSV UTF-8 and upload it again.")
+
+
+def _yes(value):
+    return value.strip().lower() in ("yes", "y", "true", "1", "practice")
+
+
+def parse_bank_csv(text, image_names=None):
+    """Validate an uploaded question bank. Returns (questions, errors).
+
+    The eight required columns come first. Optional columns: image, outcome, explanation, practice.
+    `image_names` is the set of picture file names that came with the file (lower case), or None for a plain CSV.
+    """
     text = text.lstrip("\ufeff")
     try:
         rows = [r for r in csv.reader(io.StringIO(text, newline="")) if any(c.strip() for c in r)]
@@ -110,14 +159,23 @@ def parse_bank_csv(text):
     if not rows:
         return [], ["The file is empty."]
     errors, questions = [], []
-    if [h.strip().lower() for h in rows[0]] != CSV_HEADER:
-        errors.append("Row 1: the header row must be exactly: " + ",".join(CSV_HEADER))
+    header = [h.strip().lower() for h in rows[0]]
+    while header and not header[-1]:
+        header.pop()
+    extra = header[8:]
+    if header[:8] != CSV_HEADER or any(c not in CSV_OPTIONAL for c in extra) or len(set(extra)) != len(extra):
+        return [], ["Row 1: the header row must start with: " + ",".join(CSV_HEADER) + " and may then have any of: " + ", ".join(CSV_OPTIONAL) + "."]
     for n, row in enumerate(rows[1:], start=2):
         cells = [c.strip() for c in row]
-        if len(cells) != 8:
-            errors.append("Row %d: expected 8 columns, found %d." % (n, len(cells)))
+        while len(cells) > 8 and len(cells) > len(header) and not cells[-1]:
+            cells.pop()
+        if len(cells) < 8 or len(cells) > len(header):
+            errors.append("Row %d: expected %d columns, found %d." % (n, len(header), len(cells)))
             continue
-        section, points, text_, a, b, c, d, correct = cells
+        cells += [""] * (len(header) - len(cells))
+        section, points, text_, a, b, c, d, correct = cells[:8]
+        opt = dict(zip(extra, cells[8:]))
+        image = opt.get("image", "")
         if not section or len(section) > 60:
             errors.append("Row %d: section is empty or longer than 60 characters." % n)
         elif points not in ("1", "2", "4"):
@@ -126,16 +184,88 @@ def parse_bank_csv(text):
             errors.append("Row %d: the question and all four options are required." % n)
         elif correct.upper() not in ("A", "B", "C", "D"):
             errors.append("Row %d: correct must be A, B, C or D." % n)
-        elif len(text_) > 2000 or any(len(x) > 500 for x in (a, b, c, d)):
+        elif len(text_) > 2000 or any(len(x) > 500 for x in (a, b, c, d)) or len(opt.get("explanation", "")) > 2000 or len(opt.get("outcome", "")) > 80:
             errors.append("Row %d: text is too long." % n)
+        elif image and image_names is None:
+            errors.append("Row %d: this question names a picture (%s). Put the CSV and the pictures in one ZIP file and upload the ZIP." % (n, image))
+        elif image and os.path.basename(image).lower() not in image_names:
+            errors.append("Row %d: the picture %s is not in the ZIP file." % (n, image))
         else:
-            questions.append({"section": section, "points": int(points), "text": text_,
-                              "options": [a, b, c, d], "correct": "ABCD".index(correct.upper())})
+            questions.append({"section": section, "points": int(points), "text": text_, "options": [a, b, c, d], "correct": "ABCD".index(correct.upper()),
+                              "image": os.path.basename(image).lower(), "outcome": opt.get("outcome", ""), "explanation": opt.get("explanation", ""),
+                              "practice": int(_yes(opt.get("practice", "")))})
     if len(questions) > MAX_QUESTIONS:
         errors.append("A bank can hold at most %d questions." % MAX_QUESTIONS)
     if not questions and not errors:
         errors.append("The file has a header but no questions.")
     return questions, errors
+
+
+def image_type(data):
+    """The MIME type of a picture, judged by its first bytes and never by its file name."""
+    for magic, mime in IMAGE_TYPES.items():
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def read_bank_upload(data):
+    """Accepts a CSV file, or a ZIP holding one CSV plus pictures. Returns (questions, images, errors)."""
+    if not data.startswith(b"PK\x03\x04"):
+        questions, errors = parse_bank_csv(_decode_csv(data))
+        return questions, {}, errors
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        infos = [i for i in zf.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/") and not os.path.basename(i.filename).startswith(".")]
+    except zipfile.BadZipFile:
+        return [], {}, ["The ZIP file is damaged."]
+    if len(infos) > 2500 or sum(i.file_size for i in infos) > MAX_ZIP_UNPACKED:
+        return [], {}, ["The ZIP file holds too much. Keep it under 60 MB unpacked."]
+    csvs = [i for i in infos if i.filename.lower().endswith(".csv")]
+    if len(csvs) != 1:
+        return [], {}, ["The ZIP file must hold exactly one CSV file; this one holds %d." % len(csvs)]
+    pictures = {os.path.basename(i.filename).lower(): i for i in infos if i is not csvs[0]}
+    questions, errors = parse_bank_csv(_decode_csv(zf.read(csvs[0])), set(pictures))
+    images = {}
+    for name in sorted({q["image"] for q in questions if q["image"]}):
+        info = pictures[name]
+        if info.file_size > MAX_IMAGE:
+            errors.append("The picture %s is larger than 2 MB." % name)
+            continue
+        blob = zf.read(info)
+        mime = image_type(blob)
+        if not mime:
+            errors.append("The picture %s is not a PNG, JPEG, GIF or WebP image." % name)
+        else:
+            images[name] = (mime, blob)
+    return questions, images, errors
+
+
+def parse_roster_csv(text):
+    """A roster is a CSV with the columns student_id,name. Returns (rows, errors)."""
+    try:
+        rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text.lstrip("\ufeff"), newline="")) if any(c.strip() for c in r)]
+    except csv.Error as exc:
+        return [], ["The file is not valid CSV: %s" % exc]
+    if not rows or [h.lower() for h in rows[0][:2]] != ["student_id", "name"]:
+        return [], ["Row 1: the header row must be: student_id,name"]
+    out, errors, seen = [], [], set()
+    for n, row in enumerate(rows[1:], start=2):
+        sid, name = (row + [""])[:2]
+        if not STUDENT_ID_RE.match(sid):
+            errors.append("Row %d: the student ID must be 5 to 12 digits." % n)
+        elif sid in seen:
+            errors.append("Row %d: student ID %s appears twice." % (n, sid))
+        elif len(name) > 80:
+            errors.append("Row %d: the name is too long." % n)
+        else:
+            seen.add(sid)
+            out.append((sid, name))
+    if len(out) > 5000:
+        errors.append("A roster can hold at most 5000 students.")
+    return out, errors
 
 
 def _csv_safe(value):
@@ -145,7 +275,8 @@ def _csv_safe(value):
 
 
 class Exam:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, backup_dir=None):
+        self.backup_dir = backup_dir
         self.data_dir = os.path.abspath(data_dir)
         os.makedirs(self.data_dir, mode=0o700, exist_ok=True)
         self.export_dir = os.path.join(self.data_dir, "exports")
@@ -164,6 +295,8 @@ class Exam:
         with self.lock:
             if not self.db.execute("SELECT 1 FROM sessions").fetchone():
                 self._new_session_row("Mock Exit Exam", 120, 60, "A", [])
+            if not self.get_meta("secret"):
+                self.set_meta("secret", secrets.token_hex(32))
 
     # ---------- small helpers ----------
     def _tx(self):
@@ -179,17 +312,23 @@ class Exam:
     def set_meta(self, key, value):
         self.db.execute("INSERT INTO meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
-    def _new_session_row(self, name, duration, pass_mark, theme, blueprint):
-        cur = self.db.execute("INSERT INTO sessions (name, created_at, status, duration_min, pass_mark, theme, blueprint) VALUES (?,?,?,?,?,?,?)",
-                              (name, time.time(), "draft", duration, pass_mark, theme, json.dumps(blueprint)))
+    def _new_session_row(self, name, duration, pass_mark, theme, blueprint, shuffle=1, instructions=DEFAULT_INSTRUCTIONS, formula_text="", practice_open=0, same_set=1, shuffle_order=1):
+        cur = self.db.execute("INSERT INTO sessions (name, created_at, status, duration_min, pass_mark, theme, blueprint, shuffle, instructions, formula_text, practice_open, same_set, shuffle_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (name, time.time(), "draft", duration, pass_mark, theme, json.dumps(blueprint), shuffle, instructions, formula_text, practice_open, same_set, shuffle_order))
         return cur.lastrowid
+
+    def _session_by_id(self, session_id):
+        row = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone() if session_id is not None else self.session()
+        if not row:
+            raise ExamError("Session not found.", 404)
+        return row
 
     def session(self):
         return self.db.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT 1").fetchone()
 
     def _availability(self, session_id):
         out = {}
-        for row in self.db.execute("SELECT section, points, COUNT(*) n FROM questions WHERE session_id=? GROUP BY section, points ORDER BY MIN(id)", (session_id,)):
+        for row in self.db.execute("SELECT section, points, COUNT(*) n FROM questions WHERE session_id=? AND practice=0 GROUP BY section, points ORDER BY MIN(id)", (session_id,)):
             out.setdefault(row["section"], {1: 0, 2: 0, 4: 0})[row["points"]] = row["n"]
         return out
 
@@ -243,21 +382,187 @@ class Exam:
         if sess["status"] != "draft":
             raise ExamError("%s can only be changed before the exam is opened. Start a new session to change it." % what, 409)
 
-    def replace_bank(self, csv_text):
-        questions, errors = parse_bank_csv(csv_text)
+    def replace_bank(self, data):
+        """`data` is the uploaded file: a CSV, or a ZIP with one CSV and the pictures it names."""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        questions, images, errors = read_bank_upload(data)
         if errors:
             return {"ok": False, "errors": errors[:50], "count": len(questions)}
         with self._tx():
             sess = self.session()
             self._require_draft(sess, "The question bank")
             self.db.execute("DELETE FROM questions WHERE session_id=?", (sess["id"],))
-            self.db.executemany("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct) VALUES (?,?,?,?,?,?,?,?,?)",
-                                [(sess["id"], q["section"], q["points"], q["text"], *q["options"], q["correct"]) for q in questions])
-            # default blueprint: use every question; the host then lowers the counts to get a random draw
+            self.db.execute("DELETE FROM images WHERE session_id=? AND name<>?", (sess["id"], FORMULA_IMAGE))
+            self.db.executemany("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                [(sess["id"], q["section"], q["points"], q["text"], *q["options"], q["correct"], q["image"], q["outcome"], q["explanation"], q["practice"]) for q in questions])
+            self.db.executemany("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", [(sess["id"], n, m, d) for n, (m, d) in images.items()])
+            # default blueprint: use every exam question; the host then lowers the counts to get a random draw
             avail = self._availability(sess["id"])
             self.db.execute("UPDATE sessions SET blueprint=? WHERE id=?", (json.dumps([{"section": s, "counts": [a[1], a[2], a[4]]} for s, a in avail.items()]), sess["id"]))
+            practice = sum(q["practice"] for q in questions)
             self.audit("host", "bank_replaced", "%d questions" % len(questions))
-        return {"ok": True, "errors": [], "count": len(questions)}
+        return {"ok": True, "errors": [], "count": len(questions) - practice, "practice": practice, "images": len(images)}
+
+    def _clean_question(self, q):
+        if not isinstance(q, dict):
+            raise ExamError("Invalid question.")
+        out = {}
+        for key, limit, label in (("section", 60, "Section"), ("text", 2000, "Question"), ("outcome", 80, "Outcome"), ("explanation", 2000, "Explanation")):
+            value = q.get(key, "")
+            if not isinstance(value, str) or len(value.strip()) > limit:
+                raise ExamError("%s is too long." % label)
+            out[key] = value.strip()
+        options = q.get("options")
+        if not isinstance(options, list) or len(options) != 4 or not all(isinstance(o, str) and 0 < len(o.strip()) <= 500 for o in options):
+            raise ExamError("Give all four options (up to 500 characters each).")
+        out["options"] = [o.strip() for o in options]
+        if not out["section"] or not out["text"]:
+            raise ExamError("The section and the question text are required.")
+        if q.get("points") not in (1, 2, 4) or isinstance(q.get("points"), bool):
+            raise ExamError("Points must be 1, 2 or 4.")
+        if q.get("correct") not in (0, 1, 2, 3) or isinstance(q.get("correct"), bool):
+            raise ExamError("Choose which option is correct.")
+        if not isinstance(q.get("practice", False), bool):
+            raise ExamError("Invalid question.")
+        out.update(points=q["points"], correct=q["correct"], practice=int(q.get("practice", False)))
+        return out
+
+    def _fit_blueprint(self, sess):
+        """After the bank changes, keep the chosen counts where possible and never ask for more than the bank holds."""
+        sess = self._session_by_id(sess["id"])       # read it again: the caller may just have changed it
+        fitted = [{"section": b["section"], "counts": [min(c, a) for c, a in zip(b["counts"], b["available"])]} for b in self._blueprint(sess)]
+        self.db.execute("UPDATE sessions SET blueprint=? WHERE id=?", (json.dumps(fitted), sess["id"]))
+
+    def bank_list(self):
+        """Every question in the current bank, with answers, for the host's editor."""
+        with self.lock:
+            sess = self.session()
+            return {"editable": sess["status"] == "draft", "questions": [
+                {"id": r["id"], "section": r["section"], "points": r["points"], "text": r["text"], "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"],
+                 "outcome": r["outcome"], "explanation": r["explanation"], "practice": bool(r["practice"]), "image": self._image_id(sess["id"], r["image"])}
+                for r in self.db.execute("SELECT * FROM questions WHERE session_id=? ORDER BY id", (sess["id"],))]}
+
+    def save_question(self, question, question_id=None):
+        """Add a question, or change one, from the host's editor. New questions are used fully by default."""
+        q = self._clean_question(question)
+        with self._tx():
+            sess = self.session()
+            self._require_draft(sess, "The question bank")
+            values = (q["section"], q["points"], q["text"], *q["options"], q["correct"], q["outcome"], q["explanation"], q["practice"])
+            if question_id is None:
+                if self.db.execute("SELECT COUNT(*) n FROM questions WHERE session_id=?", (sess["id"],)).fetchone()["n"] >= MAX_QUESTIONS:
+                    raise ExamError("A bank can hold at most %d questions." % MAX_QUESTIONS)
+                before = {b["section"]: b for b in self._blueprint(sess)}
+                question_id = self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, outcome, explanation, practice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (sess["id"],) + values).lastrowid
+                if not q["practice"]:
+                    # a new exam question joins the exam only if that level was already using every question it had
+                    old = before.get(q["section"])
+                    k = POINT_LEVELS.index(q["points"])
+                    bp = [{"section": b["section"], "counts": list(b["counts"])} for b in self._blueprint(sess)]
+                    for b in bp:
+                        if b["section"] == q["section"] and (old is None or old["counts"][k] == old["available"][k]):
+                            b["counts"][k] += 1
+                    self.db.execute("UPDATE sessions SET blueprint=? WHERE id=?", (json.dumps(bp), sess["id"]))
+            else:
+                if not self.db.execute("SELECT 1 FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone():
+                    raise ExamError("Question not found.", 404)
+                self.db.execute("UPDATE questions SET section=?, points=?, text=?, a=?, b=?, c=?, d=?, correct=?, outcome=?, explanation=?, practice=? WHERE id=?", values + (question_id,))
+            self._fit_blueprint(sess)
+            self.audit("host", "question_saved", str(question_id))
+        return question_id
+
+    def delete_question(self, question_id):
+        with self._tx():
+            sess = self.session()
+            self._require_draft(sess, "The question bank")
+            row = self.db.execute("SELECT image FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
+            if not row:
+                raise ExamError("Question not found.", 404)
+            self.db.execute("DELETE FROM questions WHERE id=?", (question_id,))
+            self._drop_unused_image(sess, row["image"])
+            self._fit_blueprint(sess)
+            self.audit("host", "question_deleted", str(question_id))
+
+    def _drop_unused_image(self, sess, name):
+        if name and not self.db.execute("SELECT 1 FROM questions WHERE session_id=? AND image=?", (sess["id"], name)).fetchone():
+            self.db.execute("DELETE FROM images WHERE session_id=? AND name=?", (sess["id"], name))
+
+    def set_question_image(self, question_id, data):
+        """Attach a picture to one question. Empty data removes the picture. Pictures are optional."""
+        mime = image_type(data) if data else None
+        if data and not mime:
+            raise ExamError("The picture must be a PNG, JPEG, GIF or WebP image.")
+        if len(data) > MAX_IMAGE:
+            raise ExamError("The picture is larger than 2 MB.", 413)
+        with self._tx():
+            sess = self.session()
+            self._require_draft(sess, "The question bank")
+            row = self.db.execute("SELECT image FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
+            if not row:
+                raise ExamError("Question not found.", 404)
+            self.db.execute("UPDATE questions SET image='' WHERE id=?", (question_id,))
+            self._drop_unused_image(sess, row["image"])
+            if data:
+                name = "q%d-%s.%s" % (question_id, secrets.token_hex(4), mime.split("/")[1])
+                self.db.execute("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", (sess["id"], name, mime, data))
+                self.db.execute("UPDATE questions SET image=? WHERE id=?", (name, question_id))
+
+    def bank_download(self):
+        """The whole bank as a ZIP (questions.csv plus pictures) that can be uploaded again later."""
+        with self.lock:
+            sess = self.session()
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow(CSV_HEADER + CSV_OPTIONAL)
+            for r in self.db.execute("SELECT * FROM questions WHERE session_id=? ORDER BY id", (sess["id"],)):
+                w.writerow([r["section"], r["points"], r["text"], r["a"], r["b"], r["c"], r["d"], "ABCD"[r["correct"]], r["image"], r["outcome"], r["explanation"], "yes" if r["practice"] else ""])
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("questions.csv", "\ufeff" + out.getvalue())
+                for img in self.db.execute("SELECT name, data FROM images WHERE session_id=? AND name<>?", (sess["id"], FORMULA_IMAGE)):
+                    zf.writestr(img["name"], bytes(img["data"]))
+            return buf.getvalue()
+
+    def replace_roster(self, data):
+        """Upload the list of students allowed to sit the exam. A file with only the header row removes the list."""
+        rows, errors = parse_roster_csv(_decode_csv(data))
+        if errors:
+            return {"ok": False, "errors": errors[:50], "count": len(rows)}
+        with self._tx():
+            sess = self.session()
+            if sess["status"] == "closed":
+                raise ExamError("This session is closed. Start a new session first.", 409)
+            started = {r["student_id"] for r in self.db.execute("SELECT student_id FROM attempts WHERE session_id=?", (sess["id"],))}
+            missing = sorted(started - {sid for sid, _ in rows})
+            if rows and missing:
+                return {"ok": False, "errors": ["These students have already started and must stay on the list: " + ", ".join(missing[:10])], "count": len(rows)}
+            self.db.execute("DELETE FROM roster WHERE session_id=?", (sess["id"],))
+            self.db.executemany("INSERT INTO roster (session_id, student_id, name) VALUES (?,?,?)", [(sess["id"], sid, name) for sid, name in rows])
+            self.audit("host", "roster_replaced", "%d students" % len(rows))
+        return {"ok": True, "errors": [], "count": len(rows)}
+
+    def set_formula_image(self, data):
+        """A picture of the formula sheet. Empty data removes it."""
+        mime = image_type(data) if data else None
+        if data and not mime:
+            raise ExamError("The formula sheet picture must be a PNG, JPEG, GIF or WebP image.")
+        with self._tx():
+            sess = self.session()
+            self._require_draft(sess, "The formula sheet")
+            self.db.execute("DELETE FROM images WHERE session_id=? AND name=?", (sess["id"], FORMULA_IMAGE))
+            if data:
+                self.db.execute("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", (sess["id"], FORMULA_IMAGE, mime, data))
+            self.audit("host", "formula_image", "set" if data else "removed")
+
+    def _roster(self, session_id):
+        return {r["student_id"]: r["name"] for r in self.db.execute("SELECT student_id, name FROM roster WHERE session_id=?", (session_id,))}
+
+    def _image_id(self, session_id, name):
+        if not name:
+            return None
+        row = self.db.execute("SELECT id FROM images WHERE session_id=? AND name=?", (session_id, name)).fetchone()
+        return row["id"] if row else None
 
     def update_settings(self, data):
         if not isinstance(data, dict):
@@ -268,7 +573,17 @@ class Exam:
                 if data["theme"] not in THEMES:
                     raise ExamError("Unknown theme.")
                 self.db.execute("UPDATE sessions SET theme=? WHERE id=?", (data["theme"], sess["id"]))
-            locked = [k for k in ("name", "duration_min", "pass_mark", "blueprint") if k in data]
+            if "release" in data:
+                if data["release"] not in RELEASE_LEVELS:
+                    raise ExamError("Unknown results setting.")
+                if data["release"] != "none" and sess["status"] != "closed":
+                    raise ExamError("Results can be released once the exam is closed.", 409)
+                self.db.execute("UPDATE sessions SET release=? WHERE id=?", (data["release"], sess["id"]))
+            if "practice_open" in data:
+                if not isinstance(data["practice_open"], bool):
+                    raise ExamError("Invalid settings.")
+                self.db.execute("UPDATE sessions SET practice_open=? WHERE id=?", (int(data["practice_open"]), sess["id"]))
+            locked = [k for k in ("name", "duration_min", "pass_mark", "blueprint", "shuffle", "same_set", "shuffle_order", "instructions", "formula_text") if k in data]
             if locked:
                 self._require_draft(sess, "Exam settings")
             if "name" in data:
@@ -282,6 +597,16 @@ class Exam:
                     if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
                         raise ExamError("%s must be a whole number from %d to %d." % (label, low, high))
                     self.db.execute("UPDATE sessions SET %s=? WHERE id=?" % key, (value, sess["id"]))
+            for key in ("shuffle", "same_set", "shuffle_order"):
+                if key in data:
+                    if not isinstance(data[key], bool):
+                        raise ExamError("Invalid settings.")
+                    self.db.execute("UPDATE sessions SET %s=? WHERE id=?" % key, (int(data[key]), sess["id"]))
+            for key, limit, label in (("instructions", 4000, "The instructions"), ("formula_text", 20000, "The formula sheet")):
+                if key in data:
+                    if not isinstance(data[key], str) or len(data[key]) > limit:
+                        raise ExamError("%s can be at most %d characters." % (label, limit))
+                    self.db.execute("UPDATE sessions SET %s=? WHERE id=?" % key, (data[key].strip(), sess["id"]))
             if "blueprint" in data:
                 avail = self._availability(sess["id"])
                 clean = []
@@ -307,7 +632,8 @@ class Exam:
                 raise ExamError("This session has already been opened.", 409)
             if sum(sum(b["counts"]) for b in self._blueprint(sess)) < 1:
                 raise ExamError("Upload questions and choose how many to use before opening the exam.")
-            self.db.execute("UPDATE sessions SET status='open' WHERE id=?", (sess["id"],))
+            # one random pick per section and point level, made now and shared by every student
+            self.db.execute("UPDATE sessions SET status='open', fixed_draw=? WHERE id=?", (json.dumps(self._draw(sess)), sess["id"]))
             self.audit("host", "exam_opened", sess["name"])
 
     def close_exam(self):
@@ -328,44 +654,73 @@ class Exam:
             old = self.session()
             if old["status"] == "open":
                 raise ExamError("Close the current exam before starting a new session.", 409)
-            new_id = self._new_session_row(name, old["duration_min"], old["pass_mark"], old["theme"], json.loads(old["blueprint"]))
-            self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct) SELECT ?, section, points, text, a, b, c, d, correct FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
+            new_id = self._new_session_row(name, old["duration_min"], old["pass_mark"], old["theme"], json.loads(old["blueprint"]),
+                                           old["shuffle"], old["instructions"], old["formula_text"], old["practice_open"], old["same_set"], old["shuffle_order"])
+            self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) "
+                            "SELECT ?, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
+            self.db.execute("INSERT INTO images (session_id, name, mime, data) SELECT ?, name, mime, data FROM images WHERE session_id=?", (new_id, old["id"]))
+            self.db.execute("INSERT INTO roster (session_id, student_id, name) SELECT ?, student_id, name FROM roster WHERE session_id=?", (new_id, old["id"]))
             self.audit("host", "session_created", name)
 
     # ---------- random draw ----------
     def _draw(self, sess):
-        """Pick the questions for one student: a random sample per section and point level."""
+        """A random sample per section and point level. Returns one list of question ids per section."""
         picked = []
         for item in self._blueprint(sess):
             section_ids = []
             for count, level in zip(item["counts"], POINT_LEVELS):
                 if count:
-                    ids = [r["id"] for r in self.db.execute("SELECT id FROM questions WHERE session_id=? AND section=? AND points=?", (sess["id"], item["section"], level))]
+                    ids = [r["id"] for r in self.db.execute("SELECT id FROM questions WHERE session_id=? AND section=? AND points=? AND practice=0", (sess["id"], item["section"], level))]
                     if len(ids) < count:
                         raise ExamError("The question bank no longer matches the exam settings.", 500)
                     section_ids += _rng.sample(ids, count)
             _rng.shuffle(section_ids)
-            picked += section_ids
+            if section_ids:
+                picked.append(section_ids)
         return picked
+
+    def _questions_for_student(self, sess):
+        """The ordered question ids for one student, following the session's settings."""
+        if sess["same_set"] and sess["fixed_draw"]:
+            groups = json.loads(sess["fixed_draw"])       # the same questions for everyone
+        else:
+            groups = self._draw(sess)                      # a fresh pick (also used for previews before the exam opens)
+        out = []
+        for group in groups:
+            group = list(group)
+            if sess["shuffle_order"]:
+                _rng.shuffle(group)                        # same questions, but each student meets them in a different order
+            elif not sess["same_set"]:
+                group.sort()
+            out += group
+        return out
 
     def preview(self):
         """A draw for the host's "View as student" mode. Nothing is stored and no answers are included."""
         with self.lock:
             sess = self.session()
-            ids = self._draw(sess)
+            ids = self._questions_for_student(sess)
             if not ids:
                 raise ExamError("Upload questions and choose how many to use first.")
             rows = {r["id"]: r for r in self.db.execute("SELECT * FROM questions WHERE session_id=?", (sess["id"],))}
             sections = [b["section"] for b in self._blueprint(sess) if sum(b["counts"])]
             return {"duration_seconds": sess["duration_min"] * 60, "sections": sections,
-                    "questions": [{"section": rows[i]["section"], "points": rows[i]["points"], "text": rows[i]["text"],
+                    "instructions": sess["instructions"], "formulas": self._formulas(sess),
+                    "questions": [{"section": rows[i]["section"], "points": rows[i]["points"], "text": rows[i]["text"], "image": self._image_id(sess["id"], rows[i]["image"]),
                                    "options": [rows[i]["a"], rows[i]["b"], rows[i]["c"], rows[i]["d"]]} for i in ids]}
+
+    def _formulas(self, sess):
+        image = self._image_id(sess["id"], FORMULA_IMAGE)
+        return {"text": sess["formula_text"], "image": image} if sess["formula_text"] or image else None
 
     # ---------- student flow ----------
     def public_info(self):
         with self.lock:
             sess = self.session()
-            return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"]}
+            released = self.db.execute("SELECT 1 FROM sessions WHERE release<>'none' LIMIT 1").fetchone()
+            return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"],
+                    "questions": sum(sum(b["counts"]) for b in self._blueprint(sess)), "instructions": sess["instructions"],
+                    "practice": self._practice_available(sess), "results": bool(released)}
 
     def student_login(self, student_id):
         if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):
@@ -375,6 +730,10 @@ class Exam:
             sess = self.session()
             if sess["status"] != "open":
                 raise ExamError("The exam is not open yet. Please wait for the host to start it." if sess["status"] == "draft" else "This exam has ended.", 403)
+            roster = self._roster(sess["id"])
+            if roster and student_id not in roster:
+                self.audit(student_id, "student_not_on_roster")
+                raise ExamError("This student ID is not on the list for this exam. Check the number, or ask the invigilator.", 403)
             row = self.db.execute("SELECT * FROM attempts WHERE session_id=? AND student_id=?", (sess["id"], student_id)).fetchone()
             if row:
                 row = self._finalize_if_expired(row)
@@ -388,11 +747,18 @@ class Exam:
                 self.db.execute("UPDATE attempts SET token_hash=?, resume_ok=0 WHERE id=?", (_hash_token(token), row["id"]))
                 self.audit(student_id, "student_resumed")
             else:
-                ids = self._draw(sess)
+                ids = self._questions_for_student(sess)
                 now = time.time()
-                cur = self.db.execute("INSERT INTO attempts (session_id, student_id, started_at, deadline, status, pos, q_started_at, token_hash) VALUES (?,?,?,?,?,?,?,?)",
-                                      (sess["id"], student_id, now, now + sess["duration_min"] * 60, "active", 0, now, _hash_token(token)))
-                self.db.executemany("INSERT INTO attempt_questions (attempt_id, pos, question_id) VALUES (?,?,?)", [(cur.lastrowid, i, q) for i, q in enumerate(ids)])
+                code = "".join(_rng.choice(CODE_ALPHABET) for _ in range(8))
+                cur = self.db.execute("INSERT INTO attempts (session_id, student_id, started_at, deadline, status, pos, q_started_at, token_hash, result_code) VALUES (?,?,?,?,?,?,?,?,?)",
+                                      (sess["id"], student_id, now, now + sess["duration_min"] * 60, "active", 0, now, _hash_token(token), code))
+                order = list("0123")
+
+                def perm():
+                    if sess["shuffle"]:
+                        _rng.shuffle(order)
+                    return "".join(order)
+                self.db.executemany("INSERT INTO attempt_questions (attempt_id, pos, question_id, perm) VALUES (?,?,?,?)", [(cur.lastrowid, i, q, perm()) for i, q in enumerate(ids)])
                 self.audit(student_id, "student_started", "%d questions" % len(ids))
         return token
 
@@ -407,6 +773,33 @@ class Exam:
                 raise ExamError("This attempt has already been submitted.", 409)
             self.db.execute("UPDATE attempts SET resume_ok=1 WHERE id=?", (row["id"],))
             self.audit("host", "resume_allowed", row["student_id"])
+
+    def extra_time(self, attempt_id, minutes):
+        """The host gives one student more time, for example after a computer failure."""
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 120:
+            raise ExamError("Extra time must be 1 to 120 minutes.")
+        with self._tx():
+            sess = self.session()
+            row = self.db.execute("SELECT * FROM attempts WHERE id=? AND session_id=?", (attempt_id, sess["id"])).fetchone()
+            if not row:
+                raise ExamError("Attempt not found.", 404)
+            if self._finalize_if_expired(row)["status"] != "active" or sess["status"] != "open":
+                raise ExamError("This attempt has already been submitted.", 409)
+            if row["extra_seconds"] + minutes * 60 > 240 * 60:
+                raise ExamError("One student can get at most 240 extra minutes in total.")
+            self.db.execute("UPDATE attempts SET deadline=deadline+?, extra_seconds=extra_seconds+? WHERE id=?", (minutes * 60, minutes * 60, row["id"]))
+            self.audit("host", "extra_time", "%s +%d min" % (row["student_id"], minutes))
+
+    def student_event(self, token, kind):
+        """The exam page reports things like the student leaving the exam window."""
+        if kind not in EVENT_TYPES:
+            raise ExamError("Unknown event.")
+        with self._tx():
+            row = self._attempt_by_token(token)
+            if row["status"] != "active":
+                return
+            if self.db.execute("SELECT COUNT(*) n FROM events WHERE attempt_id=?", (row["id"],)).fetchone()["n"] < 400:
+                self.db.execute("INSERT INTO events (attempt_id, at, type) VALUES (?,?,?)", (row["id"], time.time(), kind))
 
     def _finalize_if_expired(self, row):
         if row["status"] == "active" and time.time() >= row["deadline"]:
@@ -424,19 +817,20 @@ class Exam:
 
     def _student_state(self, row):
         total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
-        sess = self.db.execute("SELECT theme FROM sessions WHERE id=?", (row["session_id"],)).fetchone()
-        base = {"student_id": row["student_id"], "total": total, "theme": sess["theme"]}
+        sess = self.db.execute("SELECT * FROM sessions WHERE id=?", (row["session_id"],)).fetchone()
+        base = {"student_id": row["student_id"], "name": self._roster(row["session_id"]).get(row["student_id"], ""), "total": total, "theme": sess["theme"]}
         if row["status"] == "submitted":
             answered = self.db.execute("SELECT COUNT(*) n FROM answers WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
-            return dict(base, status="submitted", answered=answered, used_seconds=int(row["submitted_at"] - row["started_at"]))
-        q = self.db.execute("SELECT q.* FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
+            return dict(base, status="submitted", answered=answered, used_seconds=int(row["submitted_at"] - row["started_at"]), result_code=row["result_code"])
+        q = self.db.execute("SELECT q.*, aq.perm FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
         sections = []
         for r in self.db.execute("SELECT q.section FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],)):
             if r["section"] not in sections:
                 sections.append(r["section"])
         # the correct answer is never part of what a student's browser receives
         return dict(base, status="active", n=row["pos"] + 1, seconds_left=max(0, int(row["deadline"] - time.time())), sections=sections,
-                    section=q["section"], points=q["points"], text=q["text"], options=[q["a"], q["b"], q["c"], q["d"]])
+                    duration_seconds=int(row["deadline"] - row["started_at"]), formulas=self._formulas(sess), image=self._image_id(row["session_id"], q["image"]),
+                    section=q["section"], points=q["points"], text=q["text"], options=[[q["a"], q["b"], q["c"], q["d"]][int(k)] for k in q["perm"]])
 
     def student_state(self, token):
         with self._tx():
@@ -452,8 +846,9 @@ class Exam:
             if n != row["pos"] + 1:
                 # a repeated or out-of-order submission: ignore it and send the real current question
                 return self._student_state(row)
-            q = self.db.execute("SELECT q.points, q.correct FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
+            q = self.db.execute("SELECT q.points, q.correct, aq.perm FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
             now = time.time()
+            choice = int(q["perm"][choice])     # the student's screen may show the options in a different order
             ok = int(choice == q["correct"])
             self.db.execute("INSERT INTO answers (attempt_id, pos, choice, is_correct, points_awarded, answered_at, seconds) VALUES (?,?,?,?,?,?,?)",
                             (row["id"], row["pos"], choice, ok, q["points"] * ok, now, max(0.0, now - row["q_started_at"])))
@@ -466,14 +861,15 @@ class Exam:
             return self._student_state(self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone())
 
     # ---------- metrics ----------
-    def _attempt_detail(self, row, pass_mark):
+    def _attempt_detail(self, row, pass_mark, roster=None):
         items = []
         rows = self.db.execute(
-            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, a.choice, a.is_correct, a.points_awarded, a.seconds "
+            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, q.image, q.outcome, q.explanation, a.choice, a.is_correct, a.points_awarded, a.seconds "
             "FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id LEFT JOIN answers a ON a.attempt_id=aq.attempt_id AND a.pos=aq.pos "
             "WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],))
         for r in rows:
             items.append({"n": r["pos"] + 1, "qid": r["qid"], "section": r["section"], "points": r["points"], "text": r["text"],
+                          "outcome": r["outcome"], "explanation": r["explanation"], "image": self._image_id(row["session_id"], r["image"]),
                           "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"], "choice": r["choice"],
                           "is_correct": bool(r["is_correct"]) if r["choice"] is not None else False,
                           "awarded": r["points_awarded"] or 0, "seconds": round(r["seconds"], 1) if r["seconds"] is not None else None})
@@ -487,6 +883,20 @@ class Exam:
             sections[i["section"]][0] += i["awarded"]
             sections[i["section"]][1] += i["points"]
         sec_list = [{"section": s, "got": sections[s][0], "total": sections[s][1], "percent": round(100 * sections[s][0] / sections[s][1])} for s in order]
+        out_tot, out_order = {}, []
+        for i in items:
+            if i["outcome"]:
+                if i["outcome"] not in out_tot:
+                    out_tot[i["outcome"]] = [0, 0]
+                    out_order.append(i["outcome"])
+                out_tot[i["outcome"]][0] += i["awarded"]
+                out_tot[i["outcome"]][1] += i["points"]
+        outcomes = [{"outcome": o, "got": out_tot[o][0], "total": out_tot[o][1], "percent": round(100 * out_tot[o][0] / out_tot[o][1])} for o in out_order]
+        events = [{"at": e["at"], "type": e["type"]} for e in self.db.execute("SELECT at, type FROM events WHERE attempt_id=? ORDER BY id", (row["id"],))]
+        flags = {"left_window": sum(1 for e in events if e["type"] == "left_window"), "fullscreen_exit": sum(1 for e in events if e["type"] == "fullscreen_exit"),
+                 "copy_paste": sum(1 for e in events if e["type"] in ("copy", "paste"))}
+        if roster is None:
+            roster = self._roster(row["session_id"])
         levels = []
         for level in POINT_LEVELS:
             subset = [i for i in items if i["points"] == level]
@@ -496,7 +906,8 @@ class Exam:
         done = row["status"] == "submitted"
         end = row["submitted_at"] if done else time.time()
         ranked = sorted(sec_list, key=lambda s: s["percent"])
-        return {"id": row["id"], "student_id": row["student_id"], "status": row["status"], "started_at": row["started_at"], "submitted_at": row["submitted_at"],
+        return {"id": row["id"], "student_id": row["student_id"], "name": roster.get(row["student_id"], ""), "result_code": row["result_code"],
+                "extra_minutes": row["extra_seconds"] // 60, "outcomes": outcomes, "flags": flags, "events": events, "status": row["status"], "started_at": row["started_at"], "submitted_at": row["submitted_at"],
                 "progress": row["pos"], "resume_ok": bool(row["resume_ok"]), "questions": len(items), "points": got, "total_points": total, "percent": percent,
                 "passed": done and percent >= pass_mark, "seconds_used": int(end - row["started_at"]),
                 "correct": sum(i["is_correct"] for i in items), "incorrect": sum(1 for i in items if i["choice"] is not None and not i["is_correct"]),
@@ -507,7 +918,8 @@ class Exam:
         for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
             self._finalize_if_expired(row)
         rows = self.db.execute("SELECT * FROM attempts WHERE session_id=? ORDER BY started_at", (sess["id"],)).fetchall()
-        return [self._attempt_detail(r, sess["pass_mark"]) for r in rows]
+        roster = self._roster(sess["id"])
+        return [self._attempt_detail(r, sess["pass_mark"], roster) for r in rows]
 
     def overview(self):
         with self._tx():
@@ -535,15 +947,57 @@ class Exam:
             c = sum(l["correct"] for d in done for l in d["levels"] if l["points"] == level)
             n = sum(l["count"] for d in done for l in d["levels"] if l["points"] == level)
             levels.append({"points": level, "percent": round(100 * c / n) if n else None, "answered": n})
+        out_names = []
+        for d in details:
+            for o in d["outcomes"]:
+                if o["outcome"] not in out_names:
+                    out_names.append(o["outcome"])
+        out_avg = []
+        for name in out_names:
+            vals = [o["percent"] for d in done for o in d["outcomes"] if o["outcome"] == name]
+            out_avg.append({"outcome": name, "percent": round(statistics.mean(vals)) if vals else None})
+        # question quality: compare the strongest and weakest 27% of students on each question
+        ranked = sorted(done, key=lambda d: d["percent"], reverse=True)
+        k = max(1, round(0.27 * len(ranked))) if len(ranked) >= 6 else 0
+        upper, lower = {d["id"] for d in ranked[:k]}, {d["id"] for d in ranked[-k:]} if k else set()
         item_stats = {}
         for d in done:
             for i in d["items"]:
-                st = item_stats.setdefault(i["qid"], {"qid": i["qid"], "section": i["section"], "points": i["points"], "text": i["text"], "shown": 0, "correct": 0, "picks": [0, 0, 0, 0], "correct_option": i["correct"]})
+                st = item_stats.setdefault(i["qid"], {"qid": i["qid"], "section": i["section"], "points": i["points"], "text": i["text"], "outcome": i["outcome"], "shown": 0, "correct": 0,
+                                                      "picks": [0, 0, 0, 0], "correct_option": i["correct"], "seconds": [], "_u": [0, 0], "_l": [0, 0]})
                 st["shown"] += 1
                 st["correct"] += int(i["is_correct"])
                 if i["choice"] is not None:
                     st["picks"][i["choice"]] += 1
-        items = sorted(({**s, "percent": round(100 * s["correct"] / s["shown"])} for s in item_stats.values()), key=lambda s: (s["percent"], -s["shown"]))
+                if i["seconds"] is not None:
+                    st["seconds"].append(i["seconds"])
+                for group, key in ((upper, "_u"), (lower, "_l")):
+                    if d["id"] in group:
+                        st[key][0] += int(i["is_correct"])
+                        st[key][1] += 1
+        items = []
+        for st in item_stats.values():
+            u, l = st.pop("_u"), st.pop("_l")
+            secs = st.pop("seconds")
+            st["percent"] = round(100 * st["correct"] / st["shown"])
+            st["avg_seconds"] = round(statistics.mean(secs)) if secs else None
+            st["discrimination"] = round(u[0] / u[1] - l[0] / l[1], 2) if u[1] and l[1] else None
+            flags = []
+            if st["shown"] >= 5:
+                top_wrong = max((n for idx, n in enumerate(st["picks"]) if idx != st["correct_option"]), default=0)
+                if top_wrong > st["picks"][st["correct_option"]] and (st["discrimination"] is None or st["discrimination"] <= 0):
+                    flags.append("Check the answer key: a wrong option is picked more often than the marked answer.")
+                elif st["discrimination"] is not None and st["discrimination"] < 0:
+                    flags.append("Stronger students miss this more than weaker students. Check the wording and the key.")
+                if st["percent"] < 20:
+                    flags.append("Very hard: under 20% answered correctly.")
+                elif st["percent"] > 95:
+                    flags.append("Very easy: over 95% answered correctly.")
+                if st["discrimination"] is not None and 0 <= st["discrimination"] < 0.1 and 20 <= st["percent"] <= 95:
+                    flags.append("Does not separate strong and weak students.")
+            st["flags"] = flags
+            items.append(st)
+        items.sort(key=lambda s: (s["percent"], -s["shown"]))
         passed = sum(1 for d in done if d["passed"])
         times = [d["seconds_used"] for d in done]
         stats = {"students": len(details), "submitted": len(done), "in_progress": len(details) - len(done),
@@ -553,32 +1007,60 @@ class Exam:
                  "passed": passed, "pass_rate": round(100 * passed / len(done)) if done else None,
                  "average_seconds": int(statistics.mean(times)) if times else None, "histogram": hist}
         blueprint = self._blueprint(sess)
-        return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"]},
-                "bank": {"questions": sum(sum(b["available"]) for b in blueprint), "blueprint": blueprint,
+        practice = [{"section": r["section"], "count": r["n"]} for r in self.db.execute("SELECT section, COUNT(*) n FROM questions WHERE session_id=? AND practice=1 GROUP BY section ORDER BY MIN(id)", (sess["id"],))]
+        return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
+                            "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
+                            "release": sess["release"], "practice_open": bool(sess["practice_open"])},
+                "roster": self.db.execute("SELECT COUNT(*) n FROM roster WHERE session_id=?", (sess["id"],)).fetchone()["n"],
+                "backup": self.backup_status(), "outcomes": out_avg, "flagged": sum(1 for i in items if i["flags"]),
+                "bank": {"questions": sum(sum(b["available"]) for b in blueprint), "blueprint": blueprint, "practice": practice,
+                         "practice_questions": sum(x["count"] for x in practice),
+                         "images": self.db.execute("SELECT COUNT(*) n FROM images WHERE session_id=? AND name<>?", (sess["id"], FORMULA_IMAGE)).fetchone()["n"],
                          "exam_questions": sum(sum(b["counts"]) for b in blueprint),
                          "exam_points": sum(c * p for b in blueprint for c, p in zip(b["counts"], POINT_LEVELS))},
                 "stats": stats, "sections": sec_avg, "levels": levels, "hardest": items[:5], "item_analysis": items,
-                "students": [{k: v for k, v in d.items() if k != "items"} for d in details], "server_time": time.time()}
+                "students": [{k: v for k, v in d.items() if k not in ("items", "events")} for d in details], "server_time": time.time()}
 
     def attempt(self, attempt_id):
         with self._tx():
-            sess = self.session()
-            row = self.db.execute("SELECT * FROM attempts WHERE id=? AND session_id=?", (attempt_id, sess["id"])).fetchone()
+            row = self.db.execute("SELECT * FROM attempts WHERE id=?", (attempt_id,)).fetchone()
             if not row:
                 raise ExamError("Attempt not found.", 404)
-            return self._attempt_detail(self._finalize_if_expired(row), sess["pass_mark"])
+            sess = self._session_by_id(row["session_id"])
+            return dict(self._attempt_detail(self._finalize_if_expired(row), sess["pass_mark"]), session=sess["name"], pass_mark=sess["pass_mark"])
+
+    def history(self):
+        """One line of key numbers per session, oldest first, to compare cohorts over time."""
+        with self._tx():
+            out = []
+            for sess in self.db.execute("SELECT * FROM sessions ORDER BY id").fetchall():
+                ov = self._overview(sess, self._all_details(sess))
+                if ov["stats"]["students"] or sess["id"] == self.session()["id"]:
+                    out.append({"id": sess["id"], "name": sess["name"], "created_at": sess["created_at"], "status": sess["status"], "release": sess["release"],
+                                "stats": {k: v for k, v in ov["stats"].items() if k != "histogram"}, "sections": ov["sections"], "outcomes": ov["outcomes"]})
+            return out
+
+    def session_overview(self, session_id):
+        with self._tx():
+            sess = self._session_by_id(session_id)
+            return self._overview(sess, self._all_details(sess))
 
     # ---------- export ----------
-    def export(self):
+    def export(self, session_id=None):
         """Write every metric and attempt into a new folder, zip the folder, and return (zip_path, zip_name)."""
         with self._tx():
-            sess = self.session()
+            sess = self._session_by_id(session_id)
             details = self._all_details(sess)
             ov = self._overview(sess, details)
             self.audit("host", "exported", sess["name"])
         slug = re.sub(r"[^A-Za-z0-9]+", "-", sess["name"]).strip("-")[:40] or "session"
         name = "%s_%s" % (slug, time.strftime("%Y%m%d-%H%M%S"))
         folder = os.path.join(self.export_dir, name)
+        n = 1
+        while os.path.exists(folder) or os.path.exists(folder + ".zip"):     # two exports in the same second
+            n += 1
+            folder = os.path.join(self.export_dir, "%s-%d" % (name, n))
+        name = os.path.basename(folder)
         os.makedirs(os.path.join(folder, "attempts"), mode=0o700)
 
         def write(rel, header, rows):
@@ -593,20 +1075,22 @@ class Exam:
               [[k, "" if v is None else v] for k, v in st.items() if k != "histogram"] + [["histogram_%d-%d" % (i * 10, i * 10 + 9 if i < 9 else 100), n] for i, n in enumerate(st["histogram"])])
         sec_names = [s["section"] for s in ov["sections"]]
         ts = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else ""
-        write("students.csv", ["student_id", "status", "points", "total_points", "percent", "passed", "minutes_used", "correct", "incorrect", "unanswered"] +
-              ["%s_percent" % s for s in sec_names] + ["accuracy_1pt", "accuracy_2pt", "accuracy_4pt", "strongest", "weakest", "started_at", "submitted_at"],
-              [[d["student_id"], d["status"], d["points"], d["total_points"], d["percent"], "yes" if d["passed"] else "no", round(d["seconds_used"] / 60, 1), d["correct"], d["incorrect"], d["unanswered"]] +
+        write("students.csv", ["student_id", "name", "status", "points", "total_points", "percent", "passed", "minutes_used", "correct", "incorrect", "unanswered"] +
+              ["%s_percent" % s for s in sec_names] + ["accuracy_1pt", "accuracy_2pt", "accuracy_4pt", "strongest", "weakest", "started_at", "submitted_at", "extra_minutes", "left_window", "left_fullscreen", "copy_paste", "result_code"],
+              [[d["student_id"], d["name"], d["status"], d["points"], d["total_points"], d["percent"], "yes" if d["passed"] else "no", round(d["seconds_used"] / 60, 1), d["correct"], d["incorrect"], d["unanswered"]] +
                [next((s["percent"] for s in d["sections"] if s["section"] == n), "") for n in sec_names] +
-               ["" if l["percent"] is None else l["percent"] for l in d["levels"]] + [d["strongest"] or "", d["weakest"] or "", ts(d["started_at"]), ts(d["submitted_at"])] for d in details])
+               ["" if l["percent"] is None else l["percent"] for l in d["levels"]] + [d["strongest"] or "", d["weakest"] or "", ts(d["started_at"]), ts(d["submitted_at"]), d["extra_minutes"], d["flags"]["left_window"], d["flags"]["fullscreen_exit"], d["flags"]["copy_paste"], d["result_code"]] for d in details])
         write("sections.csv", ["section", "average_percent"], [[s["section"], "" if s["percent"] is None else s["percent"]] for s in ov["sections"]])
-        write("questions.csv", ["question_id", "section", "points", "question", "correct_option", "times_shown", "times_correct", "percent_correct", "picked_a", "picked_b", "picked_c", "picked_d"],
-              [[i["qid"], i["section"], i["points"], i["text"], "ABCD"[i["correct_option"]], i["shown"], i["correct"], i["percent"], *i["picks"]] for i in ov["item_analysis"]])
+        write("outcomes.csv", ["outcome", "average_percent"], [[o["outcome"], "" if o["percent"] is None else o["percent"]] for o in ov["outcomes"]])
+        write("questions.csv", ["question_id", "section", "points", "outcome", "question", "correct_option", "times_shown", "times_correct", "percent_correct", "picked_a", "picked_b", "picked_c", "picked_d", "average_seconds", "discrimination", "flags"],
+              [[i["qid"], i["section"], i["points"], i["outcome"], i["text"], "ABCD"[i["correct_option"]], i["shown"], i["correct"], i["percent"], *i["picks"],
+                "" if i["avg_seconds"] is None else i["avg_seconds"], "" if i["discrimination"] is None else i["discrimination"], " ".join(i["flags"])] for i in ov["item_analysis"]])
         for d in details:
-            write(os.path.join("attempts", "%s.csv" % d["student_id"]), ["number", "section", "points", "question", "chosen", "chosen_text", "correct", "correct_text", "is_correct", "points_awarded", "seconds"],
-                  [[i["n"], i["section"], i["points"], i["text"], "" if i["choice"] is None else "ABCD"[i["choice"]], "" if i["choice"] is None else i["options"][i["choice"]],
+            write(os.path.join("attempts", "%s.csv" % d["student_id"]), ["number", "section", "points", "outcome", "question", "chosen", "chosen_text", "correct", "correct_text", "is_correct", "points_awarded", "seconds"],
+                  [[i["n"], i["section"], i["points"], i["outcome"], i["text"], "" if i["choice"] is None else "ABCD"[i["choice"]], "" if i["choice"] is None else i["options"][i["choice"]],
                     "ABCD"[i["correct"]], i["options"][i["correct"]], "yes" if i["is_correct"] else "no", i["awarded"], "" if i["seconds"] is None else i["seconds"]] for i in d["items"]])
         with open(os.path.join(folder, "summary.json"), "w", encoding="utf-8") as fh:
-            json.dump({k: ov[k] for k in ("session", "bank", "stats", "sections", "levels")}, fh, indent=2)
+            json.dump({k: ov[k] for k in ("session", "bank", "stats", "sections", "levels", "outcomes")}, fh, indent=2)
         zip_path = folder + ".zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, _, files in os.walk(folder):
@@ -614,6 +1098,182 @@ class Exam:
                     full = os.path.join(root, f)
                     zf.write(full, os.path.join(name, os.path.relpath(full, folder)))
         return zip_path, name + ".zip"
+
+
+    # ---------- results for students ----------
+    def _sign(self, text):
+        return hmac.new(self.get_meta("secret").encode(), text.encode(), hashlib.sha256).hexdigest()
+
+    def results_login(self, student_id, code):
+        """A student opens their results with their ID and the result code shown when they submitted. Returns a signed token."""
+        if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id) or not isinstance(code, str) or len(code) > 20:
+            return None
+        code = code.strip().upper().replace(" ", "")
+        with self.lock:
+            rows = self.db.execute("SELECT result_code FROM attempts WHERE student_id=?", (student_id,)).fetchall()
+        if not code or not any(hmac.compare_digest(code, r["result_code"]) for r in rows):
+            return None
+        body = "%s.%d" % (student_id, int(time.time()) + 2 * 3600)
+        return body + "." + self._sign(body)
+
+    def results_student(self, token):
+        try:
+            student_id, expires, sig = (token or "").split(".")
+            ok = hmac.compare_digest(sig, self._sign("%s.%s" % (student_id, expires))) and int(expires) > time.time()
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ExamError("Please sign in to see your results.", 401)
+        return student_id
+
+    def results(self, token):
+        student_id = self.results_student(token)
+        with self._tx():
+            history, reports = [], []
+            rows = self.db.execute("SELECT a.*, s.name sname, s.release, s.pass_mark, s.duration_min, s.created_at screated FROM attempts a JOIN sessions s ON s.id=a.session_id "
+                                   "WHERE a.student_id=? AND a.status='submitted' AND s.status='closed' AND s.release<>'none' ORDER BY a.started_at", (student_id,)).fetchall()
+            for row in rows:
+                d = self._attempt_detail(row, row["pass_mark"])
+                sess = self._session_by_id(row["session_id"])
+                ov = self._overview(sess, self._all_details(sess))
+                cohort = {i["qid"]: i["avg_seconds"] for i in ov["item_analysis"]}
+                review = row["release"] == "review"
+                items = []
+                for i in d["items"]:
+                    item = {"n": i["n"], "section": i["section"], "points": i["points"], "outcome": i["outcome"], "is_correct": i["is_correct"], "answered": i["choice"] is not None,
+                            "seconds": i["seconds"], "cohort_seconds": cohort.get(i["qid"])}
+                    if review:
+                        item.update(text=i["text"], options=i["options"], choice=i["choice"], correct=i["correct"], explanation=i["explanation"], image=i["image"])
+                    items.append(item)
+                history.append({"session": row["sname"], "date": row["started_at"], "percent": d["percent"], "passed": d["passed"]})
+                reports.append({"session": row["sname"], "date": row["started_at"], "review": review, "pass_mark": row["pass_mark"], "duration_seconds": int(row["deadline"] - row["started_at"]),
+                                "cohort": {"average": ov["stats"]["average"], "sections": ov["sections"], "students": ov["stats"]["submitted"]},
+                                **{k: d[k] for k in ("points", "total_points", "percent", "passed", "seconds_used", "correct", "incorrect", "unanswered", "questions", "sections", "levels", "outcomes", "strongest", "weakest")},
+                                "items": items})
+            name = next((r["name"] for r in self.db.execute("SELECT name FROM roster WHERE student_id=? ORDER BY session_id DESC LIMIT 1", (student_id,))), "")
+            return {"student_id": student_id, "name": name, "history": history, "report": reports[-1] if reports else None, "practice": self._practice_summary(student_id)}
+
+    # ---------- practice ----------
+    def _practice_available(self, sess):
+        # practice is switched off while an exam is running, so it cannot be used during the exam
+        return bool(sess["practice_open"]) and sess["status"] != "open" and bool(
+            self.db.execute("SELECT 1 FROM questions WHERE session_id=? AND practice=1 LIMIT 1", (sess["id"],)).fetchone())
+
+    def _practice_student(self, sess, student_id):
+        if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):
+            raise ExamError("Enter your student ID using digits only.")
+        if not self._practice_available(sess):
+            raise ExamError("Practice is not available right now.", 403)
+        roster = self._roster(sess["id"])
+        if roster and student_id not in roster:
+            raise ExamError("This student ID is not on the list. Check the number, or ask the department.", 403)
+
+    def _practice_summary(self, student_id):
+        return [{"section": r["section"], "answered": r["n"], "correct": r["c"], "percent": round(100 * r["c"] / r["n"])}
+                for r in self.db.execute("SELECT section, COUNT(*) n, SUM(is_correct) c FROM practice_answers WHERE student_id=? GROUP BY section ORDER BY section", (student_id,))]
+
+    def practice_info(self, student_id):
+        with self.lock:
+            sess = self.session()
+            self._practice_student(sess, student_id)
+            sections = [{"section": r["section"], "count": r["n"]} for r in self.db.execute(
+                "SELECT section, COUNT(*) n FROM questions WHERE session_id=? AND practice=1 GROUP BY section ORDER BY MIN(id)", (sess["id"],))]
+            return {"student_id": student_id, "sections": sections, "summary": self._practice_summary(student_id)}
+
+    def practice_start(self, student_id, section, count):
+        if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 50:
+            raise ExamError("Choose 1 to 50 questions.")
+        with self.lock:
+            sess = self.session()
+            self._practice_student(sess, student_id)
+            sql, args = "SELECT * FROM questions WHERE session_id=? AND practice=1", [sess["id"]]
+            if section is not None:
+                if not isinstance(section, str):
+                    raise ExamError("Unknown section.")
+                sql, args = sql + " AND section=?", args + [section]
+            rows = self.db.execute(sql, args).fetchall()
+            if not rows:
+                raise ExamError("There are no practice questions for that section.", 404)
+            picked = _rng.sample(rows, min(count, len(rows)))
+            return {"questions": [{"id": r["id"], "section": r["section"], "points": r["points"], "text": r["text"], "options": [r["a"], r["b"], r["c"], r["d"]],
+                                   "image": self._image_id(sess["id"], r["image"])} for r in picked]}
+
+    def practice_check(self, student_id, question_id, choice):
+        if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice <= 3 or not isinstance(question_id, int) or isinstance(question_id, bool):
+            raise ExamError("Choose one of the four options.")
+        with self._tx():
+            sess = self.session()
+            self._practice_student(sess, student_id)
+            q = self.db.execute("SELECT * FROM questions WHERE id=? AND session_id=? AND practice=1", (question_id, sess["id"])).fetchone()
+            if not q:     # exam questions can never be checked this way
+                raise ExamError("Question not found.", 404)
+            ok = int(choice == q["correct"])
+            self.db.execute("INSERT INTO practice_answers (student_id, at, section, outcome, points, is_correct) VALUES (?,?,?,?,?,?)", (student_id, time.time(), q["section"], q["outcome"], q["points"], ok))
+            return {"is_correct": bool(ok), "correct": q["correct"], "explanation": q["explanation"]}
+
+    # ---------- pictures ----------
+    def media(self, image_id, is_host=False, student_token=None, results_token=None):
+        """Returns (mime, bytes) only to someone who is allowed to see that picture right now."""
+        with self._tx():
+            img = self.db.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
+            if not img:
+                raise ExamError("Not found.", 404)
+            used = "SELECT 1 FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND q.image=?"
+            allowed = is_host
+            if not allowed and student_token:
+                row = self.db.execute("SELECT * FROM attempts WHERE token_hash=?", (_hash_token(student_token),)).fetchone()
+                if row and row["session_id"] == img["session_id"] and self._finalize_if_expired(row)["status"] == "active":
+                    # only the formula sheet and the picture of the question on screen right now
+                    allowed = img["name"] == FORMULA_IMAGE or bool(self.db.execute(used + " AND aq.pos=?", (row["id"], img["name"], row["pos"])).fetchone())
+            if not allowed and results_token:
+                try:
+                    student_id = self.results_student(results_token)
+                except ExamError:
+                    student_id = None
+                if student_id:
+                    allowed = bool(self.db.execute("SELECT 1 FROM attempts a JOIN sessions s ON s.id=a.session_id JOIN attempt_questions aq ON aq.attempt_id=a.id JOIN questions q ON q.id=aq.question_id "
+                                                   "WHERE a.student_id=? AND a.session_id=? AND s.status='closed' AND s.release='review' AND q.image=?", (student_id, img["session_id"], img["name"])).fetchone())
+            if not allowed:
+                sess = self.session()
+                allowed = img["session_id"] == sess["id"] and self._practice_available(sess) and bool(
+                    self.db.execute("SELECT 1 FROM questions WHERE session_id=? AND practice=1 AND image=?", (sess["id"], img["name"])).fetchone())
+            if not allowed:
+                raise ExamError("Not found.", 404)
+            return img["mime"], bytes(img["data"])
+
+    # ---------- backup ----------
+    def backup_status(self):
+        last = self.get_meta("last_backup")
+        return {"configured": bool(self.backup_dir), "last": json.loads(last) if last else None}
+
+    def backup(self):
+        """Copy the database and every export to the backup folder (for example a USB stick)."""
+        if not self.backup_dir:
+            raise ExamError("No backup folder is set. Start the server with --backup-dir (see the setup guide).", 409)
+        result = {"at": time.time(), "ok": False, "message": ""}
+        try:
+            if not os.path.isdir(self.backup_dir):
+                raise OSError("the backup folder %s is not there. Is the USB stick plugged in?" % self.backup_dir)
+            dest = os.path.join(self.backup_dir, "ee-exam-backup")
+            os.makedirs(dest, exist_ok=True)
+            target = os.path.join(dest, "exam-%s.sqlite3" % time.strftime("%Y%m%d-%H%M%S"))
+            with self.lock:
+                copy = sqlite3.connect(target)
+                try:
+                    self.db.backup(copy)
+                finally:
+                    copy.close()
+            old = sorted(f for f in os.listdir(dest) if f.startswith("exam-") and f.endswith(".sqlite3"))
+            for name in old[:-10]:      # keep the ten newest database copies
+                os.remove(os.path.join(dest, name))
+            shutil.copytree(self.export_dir, os.path.join(dest, "exports"), dirs_exist_ok=True)
+            result.update(ok=True, message="Saved to %s" % dest)
+        except (OSError, sqlite3.Error) as exc:
+            result["message"] = "Backup failed: %s" % exc
+        with self._tx():
+            self.set_meta("last_backup", json.dumps(result))
+            self.audit("host", "backup", result["message"])
+        return result
 
 
 class _Tx:

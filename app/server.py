@@ -13,14 +13,15 @@ import threading
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from exam_core import Exam, ExamError  # noqa: E402
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 MAX_JSON = 16 * 1024
-MAX_BANK = 3 * 1024 * 1024
+MAX_BANK = 30 * 1024 * 1024      # a ZIP with pictures
+MAX_UPLOAD = 3 * 1024 * 1024
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -80,13 +81,15 @@ def load_static():
 
 
 class App:
-    def __init__(self, data_dir):
-        self.exam = Exam(data_dir)
+    def __init__(self, data_dir, backup_dir=None):
+        self.exam = Exam(data_dir, backup_dir)
         self.static = load_static()
         self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
         self.host_fail_all = RateLimiter(30, 15 * 60)    # and 30 in total, whatever the address
         self.student_login_ip = RateLimiter(30, 60)
         self.requests_ip = RateLimiter(600, 60)
+        self.results_fail_ip = RateLimiter(10, 15 * 60)   # wrong result codes per address
+        self.results_fail_id = RateLimiter(5, 15 * 60)    # and per student ID
         self.slots = threading.BoundedSemaphore(128)
         self.https = False
 
@@ -195,9 +198,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path)
             if method == "POST" and not self._same_origin():
                 return self._error(403, "Request refused.")
-            route = getattr(self, "_%s_%s" % (method.lower(), path[5:].replace("/", "_")), None) if path.startswith("/api/") else None
+            route = getattr(self, "_%s_%s" % (method.lower(), path[5:].replace("/", "_").replace("-", "_")), None) if path.startswith("/api/") else None
             if path.startswith("/api/host/attempt/") and method == "GET":
                 return self._get_host_attempt(path.rsplit("/", 1)[1])
+            if path.startswith("/api/media/") and method == "GET":
+                return self._get_media(path.rsplit("/", 1)[1])
             if route is None:
                 return self._error(404, "Not found.")
             route()
@@ -215,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             app.slots.release()
 
     def _static(self, path):
-        if path in ("/", "/host"):
+        if path in ("/", "/host", "/results", "/practice"):
             path = "/index.html"
         entry = self.app.static.get(path)
         if not entry:
@@ -241,6 +246,46 @@ class Handler(BaseHTTPRequestHandler):
     def _post_student_answer(self):
         data = self._json_body()
         self._json(200, self.app.exam.student_answer(self._cookie("sx"), data.get("n"), data.get("choice")))
+
+    def _post_student_event(self):
+        self.app.exam.student_event(self._cookie("sx"), self._json_body().get("type"))
+        self._json(200, {"ok": True})
+
+    def _get_media(self, raw_id):
+        if not raw_id.isdigit() or len(raw_id) > 9:
+            raise ExamError("Not found.", 404)
+        mime, data = self.app.exam.media(int(raw_id), is_host=bool(self._host_csrf()), student_token=self._cookie("sx"), results_token=self._cookie("rx"))
+        self._send(200, data, mime, cache="private, max-age=600")
+
+    # ---------- results and practice ----------
+    def _post_results_login(self):
+        app, ip, data = self.app, self.client_address[0], self._json_body()
+        sid = str(data.get("student_id"))[:20]
+        if app.results_fail_ip.blocked(ip) or app.results_fail_id.blocked(sid):
+            raise ExamError("Too many wrong codes. Try again in 15 minutes.", 429)
+        token = app.exam.results_login(data.get("student_id"), data.get("code"))
+        if not token:
+            app.results_fail_ip.hit(ip)
+            app.results_fail_id.hit(sid)
+            raise ExamError("That student ID and result code do not match.", 401)
+        self._json(200, app.exam.results(token), extra=[self._set_cookie("rx", token, 2 * 3600)])
+
+    def _get_results(self):
+        self._json(200, self.app.exam.results(self._cookie("rx")))
+
+    def _post_results_leave(self):
+        self._json(200, {"ok": True}, extra=[self._set_cookie("rx", "", 0)])
+
+    def _post_practice_info(self):
+        self._json(200, self.app.exam.practice_info(self._json_body().get("student_id")))
+
+    def _post_practice_start(self):
+        data = self._json_body()
+        self._json(200, self.app.exam.practice_start(data.get("student_id"), data.get("section"), data.get("count")))
+
+    def _post_practice_check(self):
+        data = self._json_body()
+        self._json(200, self.app.exam.practice_check(data.get("student_id"), data.get("id"), data.get("choice")))
 
     def _post_student_leave(self):
         self._json(200, {"ok": True}, extra=[self._set_cookie("sx", "", 0)])
@@ -284,11 +329,66 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_host_bank(self):
         self._require_host(True)
-        try:
-            text = self._body(MAX_BANK).decode("utf-8")
-        except UnicodeDecodeError:
-            raise ExamError("Save the file as CSV UTF-8 and upload it again.")
-        self._json(200, self.app.exam.replace_bank(text))
+        self._json(200, self.app.exam.replace_bank(self._body(MAX_BANK)))
+
+    def _int_param(self, name):
+        value = parse_qs(urlsplit(self.path).query).get(name, [""])[0]
+        if not value.isdigit() or len(value) > 9:
+            raise ExamError("Not found.", 404)
+        return int(value)
+
+    def _get_host_questions(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.bank_list())
+
+    def _post_host_question(self):
+        self._require_host(True)
+        data = self._json_body()
+        qid = data.get("id")
+        if qid is not None and (not isinstance(qid, int) or isinstance(qid, bool)):
+            raise ExamError("Question not found.", 404)
+        if data.get("delete") is True:
+            self.app.exam.delete_question(qid)
+            return self._json(200, {"ok": True})
+        self._json(200, {"ok": True, "id": self.app.exam.save_question(data.get("question"), qid)})
+
+    def _post_host_question_image(self):
+        self._require_host(True)
+        self.app.exam.set_question_image(self._int_param("id"), self._body(MAX_UPLOAD))
+        self._json(200, {"ok": True})
+
+    def _get_host_bank_download(self):
+        self._require_host(False)
+        self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
+
+    def _post_host_roster(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.replace_roster(self._body(MAX_UPLOAD)))
+
+    def _post_host_formula_image(self):
+        self._require_host(True)
+        self.app.exam.set_formula_image(self._body(MAX_UPLOAD))
+        self._json(200, {"ok": True})
+
+    def _post_host_extra_time(self):
+        self._require_host(True)
+        data = self._json_body()
+        if not isinstance(data.get("id"), int) or isinstance(data.get("id"), bool):
+            raise ExamError("Attempt not found.", 404)
+        self.app.exam.extra_time(data["id"], data.get("minutes"))
+        self._json(200, {"ok": True})
+
+    def _get_host_history(self):
+        self._require_host(False)
+        self._json(200, {"sessions": self.app.exam.history()})
+
+    def _get_host_session_overview(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.session_overview(self._int_param("id")))
+
+    def _post_host_backup(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.backup())
 
     def _post_host_settings(self):
         self._require_host(True)
@@ -303,7 +403,11 @@ class Handler(BaseHTTPRequestHandler):
     def _post_host_close(self):
         self._require_host(True)
         self.app.exam.close_exam()
-        self._json(200, {"ok": True})
+        backup = None
+        if self.app.exam.backup_dir:      # keep a copy off the SD card as soon as the session ends
+            self.app.exam.export()
+            backup = self.app.exam.backup()
+        self._json(200, {"ok": True, "backup": backup})
 
     def _post_host_resume(self):
         self._require_host(True)
@@ -328,14 +432,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_host_export(self):
         self._require_host(True)
-        zip_path, name = self.app.exam.export()
+        session_id = self._json_body().get("session") if int(self.headers.get("Content-Length") or 0) else None
+        if session_id is not None and (not isinstance(session_id, int) or isinstance(session_id, bool)):
+            raise ExamError("Session not found.", 404)
+        zip_path, name = self.app.exam.export(session_id)
         with open(zip_path, "rb") as fh:
             data = fh.read()
         self._send(200, data, "application/zip", extra=[("Content-Disposition", 'attachment; filename="%s"' % name), ("X-Export-Name", name)])
 
 
-def make_server(host, port, data_dir, cert=None, key=None):
-    app = App(data_dir)
+def make_server(host, port, data_dir, cert=None, key=None, backup_dir=None):
+    app = App(data_dir, backup_dir)
     handler = type("BoundHandler", (Handler,), {"app": app})
     server_class = type("ExamHTTPServer", (ThreadingHTTPServer,), {"request_queue_size": 128})  # a whole lab signing in at once
     server = server_class((host, port), handler)
@@ -356,12 +463,13 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--data", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+    parser.add_argument("--backup-dir", help="folder for automatic backups, for example a mounted USB stick")
     parser.add_argument("--cert", help="certificate file; turns on HTTPS (use together with --key)")
     parser.add_argument("--key", help="private key file for --cert")
     args = parser.parse_args()
     if bool(args.cert) != bool(args.key):
         sys.exit("Give both --cert and --key, or neither.")
-    server = make_server(args.host, args.port, args.data, args.cert, args.key)
+    server = make_server(args.host, args.port, args.data, args.cert, args.key, args.backup_dir)
     if not server.app.exam.has_password():
         sys.exit("No host password is set. Run:  python3 app/manage.py set-password")
     print("EE Mock Exit Exam running on %s://%s:%d  (host screen: /host)" % ("https" if args.cert else "http", args.host, args.port), flush=True)
