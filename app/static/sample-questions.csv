@@ -1,0 +1,15 @@
+section,points,question,option_a,option_b,option_c,option_d,correct
+Circuits,1,"What is the unit of electrical resistance?",Volt,Ohm,Farad,Henry,B
+Circuits,1,"Two 10 Ω resistors are connected in parallel. What is the equivalent resistance?",20 Ω,10 Ω,5 Ω,2.5 Ω,C
+Circuits,2,"A 12 V source feeds two 6 Ω resistors in series. What current flows?",0.5 A,1 A,2 A,4 A,B
+Circuits,2,"A 10 Ω resistor, a 20 mH inductor and a 50 µF capacitor are in series across a 120 V, 60 Hz supply. What is the magnitude of the current?",1.85 A,2.58 A,3.96 A,12.0 A,B
+Electronics,1,"What is the approximate forward voltage drop of a conducting silicon diode?",0.3 V,0.7 V,1.4 V,5 V,B
+Electronics,1,"Which device is used as a voltage-controlled switch in digital logic?",MOSFET,Thermistor,Inductor,Varistor,A
+Electronics,2,"An ideal inverting op-amp amplifier uses a 100 kΩ feedback resistor and a 10 kΩ input resistor. What is its voltage gain?",−10,−0.1,+10,+11,A
+Electronics,4,"A common-emitter stage has gm = 40 mS and RC = 2 kΩ. What is the magnitude of its voltage gain?",20,40,80,160,C
+Signals and Systems,2,"A signal contains frequencies up to 4 kHz. What is the minimum sampling rate that avoids aliasing?",2 kHz,4 kHz,8 kHz,16 kHz,C
+Signals and Systems,2,"What is the Laplace transform of a unit step?",1,s,1/s,1/s²,C
+Electromagnetics,1,"Which is the SI unit of magnetic flux density?",Weber,Tesla,Henry,Ampere per metre,B
+Electromagnetics,2,"Which law gives the EMF induced by a changing magnetic flux?","Faraday's law","Ohm's law","Coulomb's law","Gauss's law",A
+Digital Systems,1,"How many select lines does an 8-to-1 multiplexer need?",2,3,4,8,B
+Digital Systems,4,"What is the 8-bit two's complement representation of −37?",1101 1011,1010 0101,1101 1010,0010 0101,A

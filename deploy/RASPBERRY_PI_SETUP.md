@@ -1,0 +1,96 @@
+# Raspberry Pi setup
+
+The app needs only Python 3.9 or newer, which Raspberry Pi OS already includes. Nothing is downloaded at run time, so the Pi does not need internet access once the files are on it.
+
+## 1. Copy the app to the Pi
+
+On a computer with internet, download this repository (branch `pi-app`) as a ZIP, copy it to the Pi by USB stick, and unpack it so the files are in `/opt/ee_mock_exit_exam`:
+
+```
+sudo mkdir -p /opt/ee_mock_exit_exam
+sudo cp -r app deploy /opt/ee_mock_exit_exam/
+```
+
+## 2. Create the service user and data folder
+
+```
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin exam
+sudo mkdir -p /var/lib/ee-exam
+sudo chown exam:exam /var/lib/ee-exam
+sudo chmod 700 /var/lib/ee-exam
+```
+
+## 3. Set the host password
+
+```
+sudo -u exam python3 /opt/ee_mock_exit_exam/app/manage.py set-password --data /var/lib/ee-exam
+```
+
+Use at least 10 characters. A long phrase is best. The password is stored only as a salted scrypt hash. Run the same command again to reset a forgotten password.
+
+## 4. Start the app and make it start on boot
+
+```
+sudo cp /opt/ee_mock_exit_exam/deploy/ee-exam.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ee-exam
+sudo systemctl status ee-exam
+```
+
+Find the Pi's address with `hostname -I`. Then:
+
+- Students open `http://<pi-address>:8080/`
+- The host opens `http://<pi-address>:8080/host`
+
+Give the Pi a fixed address on the lab network (a DHCP reservation on the router is the simplest way).
+
+## 5. Run an exam
+
+1. Sign in at `/host`.
+2. **Question bank**: upload the CSV file. A sample is offered for download in that panel.
+3. **Exam settings**: session name, time allowed, pass mark, look, and how many 1, 2 and 4 point questions each section has. If the bank has more questions than that, every student gets a different random pick.
+4. **View as student** to check it. Nothing is recorded in this mode.
+5. **Open the exam**. From here the bank and settings are locked.
+6. Watch the dashboard. If a student's computer fails, use **Allow sign-in again** on their row; without that, a second sign-in with an ID that is already in use is refused.
+7. **Close the exam**, then **Download all results (ZIP)**. The same folder and ZIP are also kept on the Pi in `/var/lib/ee-exam/exports`.
+8. **New session** keeps the bank and settings and starts with no students. Old sessions stay in the database.
+
+## 6. Lock the Pi down
+
+The app has its own protections (listed in the README), but the Pi and the network matter just as much:
+
+- Keep the Pi on the lab network only, with no internet route. Do not forward any port to it.
+- Change the default password of the Pi's own login, and turn off SSH if you do not use it (`sudo systemctl disable --now ssh`).
+- Turn on the firewall so that only the exam port is reachable:
+  ```
+  sudo apt install ufw        # needs internet once, or install from a downloaded package
+  sudo ufw default deny incoming
+  sudo ufw allow 8080/tcp
+  sudo ufw enable
+  ```
+- Keep the Pi physically out of reach during the exam. Anyone who can take the SD card can read the question bank, because the answers have to be stored on it.
+- Use a wired lab network or a Wi-Fi network with its own password that students do not know for other devices. See the next section about encryption.
+
+## 7. Optional: HTTPS
+
+By default the app uses plain HTTP, which is normal for a closed lab network, but it means someone else on the same network with the right tools could read traffic, including the host password as it is typed. To encrypt everything, create a certificate once on the Pi and start the server with it:
+
+```
+sudo -u exam openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+  -keyout /var/lib/ee-exam/key.pem -out /var/lib/ee-exam/cert.pem \
+  -subj "/CN=ee-exam" -addext "subjectAltName=IP:<pi-address>"
+```
+
+Then add `--cert /var/lib/ee-exam/cert.pem --key /var/lib/ee-exam/key.pem` to the `ExecStart` line in `/etc/systemd/system/ee-exam.service`, run `sudo systemctl daemon-reload && sudo systemctl restart ee-exam`, and use `https://` addresses. Browsers show a warning for a self-made certificate the first time; accept it once on each lab computer, or have IT install the certificate on them.
+
+## 8. Back up
+
+Everything is in `/var/lib/ee-exam` (`exam.sqlite3` plus `exports/`). Copy that folder to a USB stick after each session. SD cards do fail.
+
+## 9. Update or test
+
+```
+cd /opt/ee_mock_exit_exam && python3 -m unittest discover -s tests   # only if you also copied the tests folder
+sudo systemctl restart ee-exam                                        # after replacing the app folder
+sudo journalctl -u ee-exam -n 50                                      # recent log lines
+```

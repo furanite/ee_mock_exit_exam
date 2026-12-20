@@ -1,0 +1,32 @@
+# systemd service for the EE Mock Exit Exam. See deploy/RASPBERRY_PI_SETUP.md.
+[Unit]
+Description=EE Mock Exit Exam
+After=network.target
+
+[Service]
+User=exam
+Group=exam
+WorkingDirectory=/opt/ee_mock_exit_exam
+ExecStart=/usr/bin/python3 /opt/ee_mock_exit_exam/app/server.py --host 0.0.0.0 --port 8080 --data /var/lib/ee-exam
+Restart=always
+RestartSec=2
+
+# The service runs as an unprivileged user and can write only to its data folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/ee-exam
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

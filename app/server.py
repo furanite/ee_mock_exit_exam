@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""HTTP server for the EE Mock Exit Exam. Standard library only.
+
+Run:  python3 app/server.py --host 0.0.0.0 --port 8080 --data ./data
+"""
+import argparse
+import json
+import mimetypes
+import os
+import ssl
+import sys
+import threading
+import time
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from exam_core import Exam, ExamError  # noqa: E402
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+MAX_JSON = 16 * 1024
+MAX_BANK = 3 * 1024 * 1024
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    # no inline or remote scripts are allowed, so injected markup cannot run code
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                               "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+}
+
+
+class RateLimiter:
+    """Counts events per key in a sliding window; used to slow down password guessing."""
+
+    def __init__(self, limit, window):
+        self.limit, self.window = limit, window
+        self.events, self.lock = {}, threading.Lock()
+
+    def _recent(self, key, now):
+        recent = [t for t in self.events.get(key, []) if now - t < self.window]
+        self.events[key] = recent
+        return recent
+
+    def blocked(self, key):
+        with self.lock:
+            return len(self._recent(key, time.time())) >= self.limit
+
+    def hit(self, key):
+        with self.lock:
+            now = time.time()
+            self._recent(key, now).append(now)
+            if len(self.events) > 5000:
+                self.events = {k: v for k, v in self.events.items() if v and now - v[-1] < self.window}
+
+    def clear(self, key):
+        with self.lock:
+            self.events.pop(key, None)
+
+
+def load_static():
+    """Read every static file once at start-up. Requests can only reach files in this table."""
+    files = {}
+    for root, _, names in os.walk(STATIC_DIR):
+        for name in names:
+            full = os.path.join(root, name)
+            rel = "/" + os.path.relpath(full, STATIC_DIR).replace(os.sep, "/")
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            if name.endswith(".woff2"):
+                ctype = "font/woff2"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                ctype += "; charset=utf-8"
+            with open(full, "rb") as fh:
+                files[rel] = (ctype, fh.read())
+    return files
+
+
+class App:
+    def __init__(self, data_dir):
+        self.exam = Exam(data_dir)
+        self.static = load_static()
+        self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
+        self.host_fail_all = RateLimiter(30, 15 * 60)    # and 30 in total, whatever the address
+        self.student_login_ip = RateLimiter(30, 60)
+        self.requests_ip = RateLimiter(600, 60)
+        self.slots = threading.BoundedSemaphore(128)
+        self.https = False
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ExamServer"
+    sys_version = ""
+    timeout = 20  # seconds a connection may stay idle before it is dropped
+    app = None
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.client_address[0], fmt % args))
+
+    # ---------- plumbing ----------
+    def _send(self, status, body=b"", ctype="application/json; charset=utf-8", extra=None, cache="no-store"):
+        self.send_response(status)
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status, obj, extra=None):
+        self._send(status, json.dumps(obj).encode(), extra=extra)
+
+    def _error(self, status, message):
+        self._json(status, {"error": message})
+
+    def _cookie(self, name):
+        try:
+            jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        except cookies.CookieError:
+            return None
+        return jar[name].value if name in jar else None
+
+    def _set_cookie(self, name, value, max_age):
+        secure = "; Secure" if self.app.https else ""
+        return ("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d%s" % (name, value, max_age, secure))
+
+    def _body(self, limit):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            raise ExamError("Missing request body.", 411)
+        if length < 0 or length > limit:
+            self.close_connection = True  # the oversized body is never read
+            raise ExamError("The request is too large.", 413)
+        return self.rfile.read(length)
+
+    def _json_body(self):
+        if "application/json" not in self.headers.get("Content-Type", ""):
+            raise ExamError("Unsupported request.", 415)
+        try:
+            data = json.loads(self._body(MAX_JSON).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ExamError("Invalid request.", 400)
+        if not isinstance(data, dict):
+            raise ExamError("Invalid request.", 400)
+        return data
+
+    def _same_origin(self):
+        """Reject requests that another website tries to send through someone's browser."""
+        host = self.headers.get("Host", "")
+        for header in ("Origin", "Referer"):
+            value = self.headers.get(header)
+            if value:
+                return urlsplit(value).netloc == host
+        return self.headers.get("X-Requested-With") == "exam"
+
+    def _host_csrf(self):
+        """Returns the CSRF token when the request carries a valid host session."""
+        return self.app.exam.host_check(self._cookie("hx"))
+
+    def _require_host(self, write):
+        csrf = self._host_csrf()
+        if not csrf:
+            raise ExamError("Please sign in as host.", 401)
+        if write and self.headers.get("X-CSRF-Token") != csrf:
+            raise ExamError("Your session has expired. Please sign in again.", 403)
+
+    # ---------- dispatch ----------
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def _dispatch(self, method):
+        app, ip = self.app, self.client_address[0]
+        if not app.slots.acquire(blocking=False):
+            return self._error(503, "The server is busy. Please try again.")
+        try:
+            path = urlsplit(self.path).path
+            if app.requests_ip.blocked(ip):
+                return self._error(429, "Too many requests. Please wait a moment.")
+            app.requests_ip.hit(ip)
+            if method == "GET" and not path.startswith("/api/"):
+                return self._static(path)
+            if method == "POST" and not self._same_origin():
+                return self._error(403, "Request refused.")
+            route = getattr(self, "_%s_%s" % (method.lower(), path[5:].replace("/", "_")), None) if path.startswith("/api/") else None
+            if path.startswith("/api/host/attempt/") and method == "GET":
+                return self._get_host_attempt(path.rsplit("/", 1)[1])
+            if route is None:
+                return self._error(404, "Not found.")
+            route()
+        except ExamError as exc:
+            self._error(exc.status, exc.message)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, ssl.SSLError):
+            pass
+        except Exception as exc:  # never leak internals to the browser
+            self.log_message("ERROR %s: %r", self.path, exc)
+            try:
+                self._error(500, "Something went wrong on the server.")
+            except Exception:
+                pass
+        finally:
+            app.slots.release()
+
+    def _static(self, path):
+        if path in ("/", "/host"):
+            path = "/index.html"
+        entry = self.app.static.get(path)
+        if not entry:
+            return self._send(404, b"Not found", "text/plain; charset=utf-8")
+        cache = "no-cache" if path.endswith((".html", ".js", ".css")) else "public, max-age=86400"
+        self._send(200, entry[1], entry[0], cache=cache)
+
+    # ---------- public and student ----------
+    def _get_info(self):
+        self._json(200, self.app.exam.public_info())
+
+    def _post_student_login(self):
+        ip = self.client_address[0]
+        if self.app.student_login_ip.blocked(ip):
+            raise ExamError("Too many sign-in attempts. Please wait a minute.", 429)
+        self.app.student_login_ip.hit(ip)
+        token = self.app.exam.student_login(self._json_body().get("student_id"))
+        self._json(200, self.app.exam.student_state(token), extra=[self._set_cookie("sx", token, 12 * 3600)])
+
+    def _get_student_state(self):
+        self._json(200, self.app.exam.student_state(self._cookie("sx")))
+
+    def _post_student_answer(self):
+        data = self._json_body()
+        self._json(200, self.app.exam.student_answer(self._cookie("sx"), data.get("n"), data.get("choice")))
+
+    def _post_student_leave(self):
+        self._json(200, {"ok": True}, extra=[self._set_cookie("sx", "", 0)])
+
+    # ---------- host ----------
+    def _post_host_login(self):
+        app, ip = self.app, self.client_address[0]
+        if app.host_fail_ip.blocked(ip) or app.host_fail_all.blocked("all"):
+            raise ExamError("Too many wrong passwords. Host sign-in is locked for 15 minutes.", 429)
+        result = app.exam.host_login(self._json_body().get("password"))
+        if not result:
+            app.host_fail_ip.hit(ip)
+            app.host_fail_all.hit("all")
+            time.sleep(0.5)
+            raise ExamError("Wrong password.", 401)
+        app.host_fail_ip.clear(ip)
+        self._json(200, {"csrf": result[1]}, extra=[self._set_cookie("hx", result[0], 8 * 3600)])
+
+    def _get_host_me(self):
+        csrf = self._host_csrf()
+        self._json(200, {"signed_in": bool(csrf), "csrf": csrf})
+
+    def _post_host_logout(self):
+        self._require_host(True)
+        self.app.exam.host_logout(self._cookie("hx"))
+        self._json(200, {"ok": True}, extra=[self._set_cookie("hx", "", 0)])
+
+    def _get_host_overview(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.overview())
+
+    def _get_host_attempt(self, raw_id):
+        self._require_host(False)
+        if not raw_id.isdigit() or len(raw_id) > 9:
+            raise ExamError("Attempt not found.", 404)
+        self._json(200, self.app.exam.attempt(int(raw_id)))
+
+    def _get_host_preview(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.preview())
+
+    def _post_host_bank(self):
+        self._require_host(True)
+        try:
+            text = self._body(MAX_BANK).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ExamError("Save the file as CSV UTF-8 and upload it again.")
+        self._json(200, self.app.exam.replace_bank(text))
+
+    def _post_host_settings(self):
+        self._require_host(True)
+        self.app.exam.update_settings(self._json_body())
+        self._json(200, {"ok": True})
+
+    def _post_host_open(self):
+        self._require_host(True)
+        self.app.exam.open_exam()
+        self._json(200, {"ok": True})
+
+    def _post_host_close(self):
+        self._require_host(True)
+        self.app.exam.close_exam()
+        self._json(200, {"ok": True})
+
+    def _post_host_resume(self):
+        self._require_host(True)
+        attempt_id = self._json_body().get("id")
+        if not isinstance(attempt_id, int) or isinstance(attempt_id, bool):
+            raise ExamError("Attempt not found.", 404)
+        self.app.exam.allow_resume(attempt_id)
+        self._json(200, {"ok": True})
+
+    def _post_host_session(self):
+        self._require_host(True)
+        self.app.exam.new_session(self._json_body().get("name"))
+        self._json(200, {"ok": True})
+
+    def _post_host_password(self):
+        self._require_host(True)
+        data = self._json_body()
+        if not self.app.exam.host_login(data.get("current")):
+            raise ExamError("The current password is wrong.", 401)
+        self.app.exam.set_password(data.get("new"))
+        self._json(200, {"ok": True}, extra=[self._set_cookie("hx", "", 0)])
+
+    def _post_host_export(self):
+        self._require_host(True)
+        zip_path, name = self.app.exam.export()
+        with open(zip_path, "rb") as fh:
+            data = fh.read()
+        self._send(200, data, "application/zip", extra=[("Content-Disposition", 'attachment; filename="%s"' % name), ("X-Export-Name", name)])
+
+
+def make_server(host, port, data_dir, cert=None, key=None):
+    app = App(data_dir)
+    handler = type("BoundHandler", (Handler,), {"app": app})
+    server_class = type("ExamHTTPServer", (ThreadingHTTPServer,), {"request_queue_size": 128})  # a whole lab signing in at once
+    server = server_class((host, port), handler)
+    if cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        # the handshake happens in each connection's own thread, so one slow client cannot hold up the rest
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        app.https = True
+    server.daemon_threads = True
+    server.app = app
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser(description="EE Mock Exit Exam server")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--data", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+    parser.add_argument("--cert", help="certificate file; turns on HTTPS (use together with --key)")
+    parser.add_argument("--key", help="private key file for --cert")
+    args = parser.parse_args()
+    if bool(args.cert) != bool(args.key):
+        sys.exit("Give both --cert and --key, or neither.")
+    server = make_server(args.host, args.port, args.data, args.cert, args.key)
+    if not server.app.exam.has_password():
+        sys.exit("No host password is set. Run:  python3 app/manage.py set-password")
+    print("EE Mock Exit Exam running on %s://%s:%d  (host screen: /host)" % ("https" if args.cert else "http", args.host, args.port), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
