@@ -33,6 +33,9 @@ body[data-theme=J]{--font:'DM Sans',system-ui,sans-serif;--display:'DM Sans',sys
 .hdr .logos{display:flex;gap:12px}
 .hdr .logos img{width:56px;height:56px;border-radius:50%;background:#fff}
 .hdr .banner{height:42px;width:auto;max-width:100%}
+.hdr .product-logo{display:flex;color:var(--hdr-text)}
+.hdr .product-logo[hidden]{display:none}
+.hdr .product-logo svg{width:52px;height:52px}
 .hdr .titles{flex:1 1 260px;display:flex;flex-direction:column;font-family:var(--display);line-height:1.2}
 .hdr .dept{font-size:14px;font-weight:600;color:var(--muted)}
 .hdr .exam-name{font-size:21px;font-weight:700}
