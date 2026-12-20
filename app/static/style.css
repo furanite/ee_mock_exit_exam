@@ -51,8 +51,11 @@ body[data-theme=H] .made strong{display:inline}
 
 /* ---------- generic pieces ---------- */
 main{flex:1;display:flex;flex-direction:column;min-height:0}
-.view{flex:1;display:flex;flex-direction:column;animation:fadeUp .5s cubic-bezier(.2,.8,.2,1) both}
+.view{flex:1;display:flex;flex-direction:column;animation:fadeUp .5s cubic-bezier(.2,.8,.2,1) backwards}
 @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}}
+/* the exam view holds window-pinned parts (floating calculator, bottom dock); a moving parent would unpin them */
+.view:has(.exam-grid){animation-name:fadeIn}
+@keyframes fadeIn{from{opacity:0}}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
 .btn{background:var(--primary);color:var(--primary-ink);border:0;border-radius:var(--r-sm);padding:14px 26px;font:700 16px var(--font);display:inline-flex;gap:10px;align-items:center;justify-content:center;min-height:48px;transition:transform .15s,filter .2s,opacity .2s}
 .btn:hover:not(:disabled){filter:brightness(1.08);transform:translateY(-1px)}
@@ -148,7 +151,7 @@ body[data-theme=E] .side .tbox .timer{font-size:22px}
 .rail li.done .n{background:#1F7A4D;color:#fff;border-color:#1F7A4D}
 body[data-side=rail] .side>:not(.rail):not(.idbox),body[data-side=big] .side .rail{display:none}
 body[data-theme=E] .exam-grid{padding:0 0 0 0;gap:0;align-items:stretch}
-body[data-theme=E] .side{background:var(--side-bg);padding:28px;border-radius:0 32px 0 0;position:relative;overflow:hidden}
+body[data-theme=E] .side{background:var(--side-bg);padding:28px;border-radius:0 32px 0 0;position:relative;overflow:clip}
 body[data-theme=E] .side>*{position:relative}
 body[data-theme=E] .side .rays{position:absolute;left:0;bottom:0;width:260px;height:260px;opacity:.2;animation:spin 60s linear infinite;transform-origin:0 100%}
 @keyframes spin{to{transform:rotate(8deg)}}
@@ -465,6 +468,61 @@ body[data-zoom="1"] .qcard{zoom:1.12}body[data-zoom="2"] .qcard{zoom:1.25}body[d
 .feedback p{margin:6px 0 0;color:var(--text)}
 .roundsum{width:min(520px,100%)}
 #printArea{display:none}
+/* ---------- always in reach on a PC ----------
+   Whatever the screen height or the length of a question, the timer, the Next button and the calculator stay
+   on screen while the student scrolls. */
+@media (min-width:901px){
+  .strip{position:sticky;top:0;z-index:4}
+  .qfoot{position:sticky;bottom:0;z-index:2;background:var(--qfoot-bg,var(--surface));padding-bottom:14px;margin-bottom:-14px}
+  body[data-theme=C],body[data-theme=J],body[data-theme=F]{--qfoot-bg:var(--bg)}
+  body[data-theme=E]{--qfoot-bg:#fff}
+  body[data-calc=dock] .calc{position:sticky;top:12px}
+  body[data-meta=strip][data-calc=dock] .calc{top:66px}
+  body[data-theme=E] .calc{align-self:start}
+  .side .tbox{position:sticky;bottom:14px;z-index:2}
+  body[data-calc=float] .calc{max-height:calc(100vh - 36px);overflow-y:auto}
+  .dock{width:max-content;flex-wrap:nowrap}
+  body[data-meta=dock] .exam-grid{padding-bottom:110px}
+  body[data-meta=dock][data-calc=float] .calc{max-height:calc(100vh - 112px)}
+}
+
+/* ---------- short PC screens ----------
+   A 1366x768 laptop, or a 1920x1080 monitor with Windows scaling at 125% or 150%, leaves the browser about
+   600 to 740 px of height. Tighten the exam screen there so the question, all four options, the Next button
+   and the whole calculator fit without scrolling. */
+@media (max-height:780px) and (min-width:901px){
+  body .hdr{padding-top:6px;padding-bottom:6px;gap:6px 18px}
+  body .hdr .logos img{width:42px;height:42px}
+  body .hdr .banner{height:32px}
+  body .hdr .dept{font-size:12.5px}
+  body .hdr .exam-name{font-size:17px}
+  body .strip{padding-top:6px;padding-bottom:6px}
+  body .exam-grid{padding-top:14px;padding-bottom:14px}
+  body .qcard{padding-top:18px;padding-bottom:16px;gap:14px;min-height:0}
+  body .qtext{font-size:21px;line-height:1.35}
+  body .opts{gap:8px}
+  body .opt{padding-top:10px;padding-bottom:10px;font-size:16px}
+  body .qfoot{padding-top:12px}
+  body .qimg{max-height:30vh;margin:0 0 4px}
+  body .qfoot .btn{min-height:44px;padding-top:10px;padding-bottom:10px}
+  body .calc{padding:12px;gap:8px}
+  body .disp{padding:8px 12px}
+  body .disp .res{font-size:24px}
+  body .keys{gap:5px}
+  body .keys button{height:34px;font-size:14px}
+  body .login{padding-top:18px;padding-bottom:18px}
+  body .login .card{padding:24px 30px;gap:12px}
+}
+@media (max-height:660px) and (min-width:901px){
+  body .qcard{padding-top:14px;padding-bottom:12px;gap:10px}
+  body .qtext{font-size:19px}
+  body .opt{padding-top:7px;padding-bottom:7px}
+  body .opts{gap:6px}
+  body .keys button{height:30px}
+  body .disp .res{font-size:21px}
+  body .calc-head button{min-height:28px;padding:3px 10px}
+}
+
 @media print{
   body{background:#fff!important;color:#000!important}
   .hdr .made,.dash-top .btn,.dash-top a,.toast,.timewarn,.toolrow,#drawerWrap{display:none!important}
