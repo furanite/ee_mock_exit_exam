@@ -362,3 +362,6 @@ table.small td,table.small th{padding:8px 8px}
 table.small .mini{width:48px}
 .errs{margin:0;padding-left:18px;font-size:14px;color:var(--bad)}
 .dash-top .btn.ghost .chip{font-size:12px}
+input.num{width:58px;padding:8px;border:1.5px solid var(--line);border-radius:8px;background:var(--surface2);font-size:15px;text-align:center}
+input.num:focus{outline:0;border-color:var(--accent)}
+input.num:disabled{opacity:.4}

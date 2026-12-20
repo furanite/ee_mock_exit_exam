@@ -22,7 +22,18 @@ const QUESTIONS = [
   {s:3,p:1,t:'Which is the SI unit of magnetic flux density?',o:['Weber','Tesla','Henry','Ampere per metre'],a:1},
   {s:4,p:4,t:'What is the 8-bit two\'s complement representation of −37?',o:['1101 1011','1010 0101','1101 1010','0010 0101'],a:0},
 ];
-let EQ = QUESTIONS, ES = SECTIONS.slice();
+let BANK = QUESTIONS, EQ = QUESTIONS, ES = SECTIONS.slice(), BP = null;
+const sysRand = n => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; };
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = sysRand(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const avail = (s, p) => BANK.filter(q => q.s === s && q.p === p).length;
+// blueprint: for each section, how many 1, 2 and 4 point questions the exam uses
+function defaultBP(half){ return ES.map((_, s) => [1, 2, 4].map(p => { const n = avail(s, p); return half ? Math.ceil(n / 2) : n; })); }
+// draw the exam: a random pick per section and point level, shuffled inside each section
+function drawExam(){
+  const out = [];
+  ES.forEach((_, s) => { let sec = []; [1, 2, 4].forEach((p, k) => { sec = sec.concat(shuffle(BANK.filter(q => q.s === s && q.p === p)).slice(0, BP[s][k])); }); out.push(...shuffle(sec)); });
+  EQ = out;
+}
 const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const EXAM_SECONDS = 120*60;
 const ic = (n,cls='') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -81,6 +92,8 @@ function renderLogin(){
     e.preventDefault();
     const v=$('#sid').value.trim();
     if(!/^\d{6,12}$/.test(v)){const c=$('#loginForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');$('#sid').focus();return;}
+    if(!BP.flat().some(n=>n>0)){toast('The exam has no questions yet. Set them in the Host view.');return;}
+    drawExam(); state.times=[]; state.qStart=Date.now();
     Object.assign(state,{sid:v,screen:'exam',qi:0,answers:[],left:EXAM_SECONDS});
     startTimer(); render();
   });
@@ -158,30 +171,41 @@ let advancing=false;
 function next(){
   const sel=$('.opt.sel input'); if(!sel||advancing) return;
   advancing=true;
-  state.answers[state.qi]=+sel.value;
+  state.answers[state.qi]=+sel.value; state.times[state.qi]=Math.max(1,Math.round((Date.now()-state.qStart)/1000));
   $$('[data-act=next]').forEach(b=>b.classList.add('locking'));
   setTimeout(()=>{
     advancing=false;
     $$('[data-act=next]').forEach(b=>b.classList.remove('locking'));
     if(state.qi===EQ.length-1) return finish();
-    state.qi++; paintQuestion(true);
+    state.qi++; state.qStart=Date.now(); paintQuestion(true);
   }, reduce.matches?0:380);
 }
-function finish(){ clearInterval(tick); state.screen='done'; render(); }
+function finish(){ clearInterval(tick); if(!state.preview) recordAttempt(); state.screen='done'; render(); }
+// automatic marking: compare each answer with the bank's correct option
+function recordAttempt(){
+  const qs=EQ.map((q,i)=>({ok:state.answers[i]===q.a,t:state.times[i]||0,s:q.s,p:q.p}));
+  const total=EQ.reduce((a,q)=>a+q.p,0), got=qs.reduce((a,q)=>a+(q.ok?q.p:0),0);
+  const secPct=ES.map((_,s)=>{const m=qs.filter(q=>q.s===s),t=m.reduce((a,q)=>a+q.p,0);return t?Math.round(m.reduce((a,q)=>a+(q.ok?q.p:0),0)/t*100):null;});
+  const names=ES.filter((_,s)=>secPct[s]!==null), pcts=secPct.filter(v=>v!==null);
+  const st={id:state.sid,real:true,done:true,score:total?Math.round(got/total*100):0,got,total,time:Math.max(1,Math.round((EXAM_SECONDS-state.left)/60)),
+    secNames:names,secPct:pcts,sec:SECTIONS.map(n=>{const k=names.indexOf(n);return k<0?null:pcts[k];}),qs,qmeta:qs.map(q=>({s:names.indexOf(ES[q.s]),p:q.p}))};
+  const old=STUDENTS.findIndex(x=>x.real&&x.id===st.id); if(old>=0) STUDENTS.splice(old,1);
+  STUDENTS.unshift(st);
+}
 
 function renderDone(){
   const answered=state.answers.filter(a=>a!==undefined).length, used=EXAM_SECONDS-state.left;
   app.innerHTML=`<section class="view done">
     <svg class="bigcheck" viewBox="0 0 120 120" role="img" aria-label="Submitted"><circle cx="60" cy="60" r="54"/><path d="M36 62l16 16 32-34"/></svg>
     <h1>Your exam is submitted</h1>
-    <p class="muted" style="margin:0;max-width:460px">Student ${state.sid}, you answered ${answered} of ${EQ.length} questions in ${fmt(used)}. Your answers are locked and have been sent to the department.</p>
+    <p class="muted" style="margin:0;max-width:460px">Student ${state.sid}, you answered ${answered} of ${EQ.length} questions in ${fmt(used)}. Your answers are locked and were marked automatically. Open the Host view to see this attempt.</p>
     <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div>
     ${state.preview?`<span class="chip pts">${ic('eye')} Host preview: nothing was recorded</span><button class="btn" data-act="exitpreview">${ic('arrow','arrow')} Back to dashboard</button>`:`<button class="btn ghost" id="again">Restart the demo</button>`}</section>`;
   const ag=$('#again'); if(ag) ag.onclick=()=>{state.screen='login';render();};
 }
 
 function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
-function startPreview(){ Object.assign(state,{preview:true,view:'student',screen:'exam',sid:'Preview',qi:0,answers:[],left:EXAM_SECONDS}); $('#vStudent').setAttribute('aria-pressed',true); $('#vHost').setAttribute('aria-pressed',false); startTimer(); render(); }
+function startPreview(){ if(!BP.flat().some(n=>n>0)){toast('Set the number of questions in Exam settings first.');return;} drawExam(); state.times=[]; state.qStart=Date.now(); Object.assign(state,{preview:true,view:'student',screen:'exam',sid:'Preview',qi:0,answers:[],left:EXAM_SECONDS}); $('#vStudent').setAttribute('aria-pressed',true); $('#vHost').setAttribute('aria-pressed',false); startTimer(); render(); }
 function exitPreview(){ clearInterval(tick); Object.assign(state,{preview:false,view:'host',screen:'login'}); $('#vStudent').setAttribute('aria-pressed',false); $('#vHost').setAttribute('aria-pressed',true); render(); }
 
 /* ---------- global events ---------- */
@@ -287,7 +311,7 @@ function stats(){
   const d=STUDENTS.filter(s=>s.done), sc=d.map(s=>s.score).sort((a,b)=>a-b);
   const avg=Math.round(sc.reduce((a,b)=>a+b,0)/sc.length), pass=d.filter(s=>s.score>=60).length;
   const hist=Array(10).fill(0); sc.forEach(v=>hist[Math.min(9,Math.floor(v/10))]++);
-  const secAvg=SECTIONS.map((_,i)=>Math.round(d.reduce((a,s)=>a+s.sec[i],0)/d.length));
+  const secAvg=SECTIONS.map((_,i)=>{const v=d.map(s=>s.sec[i]).filter(x=>x!==null&&x!==undefined);return v.length?Math.round(v.reduce((a,b)=>a+b,0)/v.length):0;});
   const tm=Math.round(d.reduce((a,s)=>a+s.time,0)/d.length);
   return {n:STUDENTS.length,done:d.length,avg,median:sc[Math.floor(sc.length/2)],pass,passPct:Math.round(pass/d.length*100),hist,secAvg,tm,min:sc[0],max:sc[sc.length-1]};
 }
@@ -298,7 +322,7 @@ function renderDash(){
   app.innerHTML=`<section class="view dash">
   <div class="dash-top"><h1>Session overview</h1><span class="muted">Fall mock · 20 Dec 2026</span><span class="live"><i></i>Live · ${s.n-s.done} still writing</span>
     <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
-    <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${EQ.length}</span></button>
+    <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${BANK.length}</span></button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
@@ -321,14 +345,14 @@ function renderDash(){
       <span class="muted" style="font-size:13px">Hardest question: Q7, Digital Systems, 4 points.</span></div>
   </div>
   <div class="card tablewrap"><table><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
-    <tbody>${STUDENTS.map((st,i)=>{const hi=st.sec.indexOf(Math.max(...st.sec)),lo=st.sec.indexOf(Math.min(...st.sec));
-      return `<tr style="--i:${i}"><td class="id">${st.id}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
-      <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?SECTIONS[hi]:'—'}</td><td>${st.done?SECTIONS[lo]:'—'}</td>
+    <tbody>${STUDENTS.map((st,i)=>{const SN=st.secNames||SECTIONS,SP=st.secPct||st.sec,hi=SP.indexOf(Math.max(...SP)),lo=SP.indexOf(Math.min(...SP));
+      return `<tr style="--i:${i}"><td class="id">${esc(st.id)}${st.real?' <span class="chip pts" style="padding:2px 8px">You</span>':''}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
+      <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?esc(SN[hi]):'—'}</td><td>${st.done?esc(SN[lo]):'—'}</td>
       <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
   </section>`;
   $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
   $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview;
-  $('#settingsBtn').onclick=()=>toast(`${ic('gear')} Settings will hold section weights and the 1, 2 and 4 point question mix.`);
+  $('#settingsBtn').onclick=openSettings;
   $('table').addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);});
   replayCharts();
 }
@@ -345,15 +369,15 @@ function replayCharts(){
 }
 function openDrawer(st){
   closeDrawer(true);
-  const hi=st.sec.indexOf(Math.max(...st.sec)),lo=st.sec.indexOf(Math.min(...st.sec)), C=2*Math.PI*49;
+  const SN=st.secNames||SECTIONS,SP=st.secPct||st.sec,QM=st.qmeta||QUESTIONS,hi=SP.indexOf(Math.max(...SP)),lo=SP.indexOf(Math.min(...SP)), C=2*Math.PI*49;
   const wrap=document.createElement('div'); wrap.id='drawerWrap';
-  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Attempt for student ${st.id}">
-    <div class="dhead"><div><span class="chip neutral">${ic('lock')} Read-only record</span><h2 style="margin-top:10px">Student ${st.id}</h2><span class="muted">Submitted · ${hm(st.time)} used</span></div>
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Attempt for student ${esc(st.id)}">
+    <div class="dhead"><div><span class="chip neutral">${ic('lock')} Read-only record</span><h2 style="margin-top:10px">Student ${esc(st.id)}</h2><span class="muted">Submitted · ${hm(st.time)} used${st.real?` · ${st.got} of ${st.total} points · marked automatically`:''}</span></div>
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
     <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${st.score} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-st.score/100)}"/></svg><b>${st.score}%</b></div>
-      <div style="display:flex;flex-direction:column;gap:8px"><span class="chip ${st.score>=60?'ok':'bad'}">${ic(st.score>=60?'check':'x')} ${st.score>=60?'Passed':'Below the 60% pass mark'}</span><span class="chip ok">${ic('trophy')} Strongest: ${SECTIONS[hi]}</span><span class="chip bad">${ic('target')} Needs work: ${SECTIONS[lo]}</span></div></div>
-    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">By section</h2><div class="sbars">${SECTIONS.map((n,i)=>`<div class="sbar"><span>${n}</span><div class="tr"><i style="--i:${i}" data-w="${st.sec[i]}"></i></div><b>${st.sec[i]}%</b></div>`).join('')}</div></div>
-    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">Question by question</h2><ol class="qlist">${st.qs.map((q,i)=>`<li style="--i:${i}"><span class="st ${q.ok?'ok':'bad'}">${ic(q.ok?'check':'x')}</span><span><strong>Q${i+1}</strong> · ${SECTIONS[QUESTIONS[i].s]} · ${QUESTIONS[i].p} pt</span><span class="muted">${Math.floor(q.t/60)}m ${q.t%60}s</span></li>`).join('')}</ol></div>
+      <div style="display:flex;flex-direction:column;gap:8px"><span class="chip ${st.score>=60?'ok':'bad'}">${ic(st.score>=60?'check':'x')} ${st.score>=60?'Passed':'Below the 60% pass mark'}</span><span class="chip ok">${ic('trophy')} Strongest: ${esc(SN[hi])}</span><span class="chip bad">${ic('target')} Needs work: ${esc(SN[lo])}</span></div></div>
+    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">By section</h2><div class="sbars">${SN.map((n,i)=>`<div class="sbar"><span>${esc(n)}</span><div class="tr"><i style="--i:${i}" data-w="${SP[i]}"></i></div><b>${SP[i]}%</b></div>`).join('')}</div></div>
+    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">Question by question</h2><ol class="qlist">${st.qs.map((q,i)=>`<li style="--i:${i}"><span class="st ${q.ok?'ok':'bad'}">${ic(q.ok?'check':'x')}</span><span><strong>Q${i+1}</strong> · ${esc(SN[QM[i].s])} · ${QM[i].p} pt</span><span class="muted">${Math.floor(q.t/60)}m ${q.t%60}s</span></li>`).join('')}</ol></div>
     <button class="btn ghost" id="dDl">${ic('download')} Download this attempt</button></aside>`;
   document.body.appendChild(wrap);
   requestAnimationFrame(()=>requestAnimationFrame(()=>{$$('.sbar i',wrap).forEach(e=>e.style.width=e.dataset.w+'%');const fg=$('.fg',wrap);fg.style.strokeDashoffset=fg.dataset.off;}));
@@ -444,11 +468,40 @@ function showBank(name,res){
     ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
     ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
-  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ EQ=res.qs; ES=res.secs; closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${EQ.length} questions in ${ES.length} sections. Try "View as student".`); };
+  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ BANK=res.qs; ES=res.secs; BP=defaultBP(false); closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. Set how many to use in Exam settings.`); };
+}
+
+/* ---------- exam settings: how many questions of each point level per section ---------- */
+function openSettings(){
+  closeDrawer(true);
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  const row=(n,s)=>`<tr><td>${esc(n)}</td>${[1,2,4].map((p,k)=>{const a=avail(s,p);return `<td><input class="num" type="number" min="0" max="${a}" value="${Math.min(BP[s][k],a)}" data-s="${s}" data-k="${k}" aria-label="${esc(n)}, ${p} point questions" ${a?'':'disabled'}><span class="muted"> of ${a}</span></td>`;}).join('')}<td data-share="${s}"></td></tr>`;
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Exam settings">
+    <div class="dhead"><div><h2>Exam settings</h2><span class="muted">Choose how many 1, 2 and 4 point questions each section has. When the bank holds more than you ask for, every student gets a different random pick.</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Share of exam</th></tr></thead><tbody>${ES.map(row).join('')}</tbody></table></div>
+    <div class="tiers" id="setTotals"></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" id="saveSet">${ic('check')} Save settings</button><button class="btn ghost" id="useAll">Use every question in the bank</button></div>
+  </aside>`;
+  document.body.appendChild(wrap);
+  const read=()=>ES.map((_,s)=>[0,1,2].map(k=>{const e=$(`input[data-s="${s}"][data-k="${k}"]`,wrap);return Math.max(0,Math.min(+e.max,Math.floor(+e.value||0)));}));
+  const paint=()=>{const b=read(),pts=b.map(r=>r[0]+2*r[1]+4*r[2]),tot=pts.reduce((a,c)=>a+c,0),nq=b.flat().reduce((a,c)=>a+c,0);
+    ES.forEach((_,s)=>$(`[data-share="${s}"]`,wrap).innerHTML=`<span class="mini"><i style="width:${tot?pts[s]/tot*100:0}%"></i></span>${tot?Math.round(pts[s]/tot*100):0}%`);
+    $('#setTotals').innerHTML=`<div>Questions<b>${nq}</b>per student</div><div>Total points<b>${tot}</b>per student</div><div>In the bank<b>${BANK.length}</b>questions</div>`;};
+  wrap.addEventListener('input',paint); paint();
+  $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  $('#useAll').onclick=()=>{ES.forEach((_,s)=>[0,1,2].forEach(k=>{const e=$(`input[data-s="${s}"][data-k="${k}"]`,wrap);e.value=e.max;}));paint();};
+  $('#saveSet').onclick=()=>{const b=read(); if(!b.flat().some(n=>n>0)){toast('Choose at least one question.');return;} BP=b; closeDrawer(); toast(`${ic('check')} Saved: ${b.flat().reduce((a,c)=>a+c,0)} questions per student, drawn at random from ${BANK.length}.`);};
 }
 
 /* ---------- boot (keeps the chosen theme and view across a page update) ---------- */
-function start(d){ if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
+function initBank(){ // built-in bank = the seven starter questions plus the sample file, so the random draw has something to choose from
+  const extra=checkBank(CSV_SAMPLE);
+  BANK=QUESTIONS.concat(extra.qs.map(q=>({...q,s:SECTIONS.indexOf(extra.secs[q.s])})).filter(q=>q.s>=0));
+  BP=defaultBP(true); EQ=BANK;
+}
+function start(d){ initBank(); if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
 if(hot&&hot.ready) hot.ready(start); else start({});
