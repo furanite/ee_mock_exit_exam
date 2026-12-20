@@ -24,7 +24,8 @@ h1{margin:0;font-size:24px}
 .kpi{background:#fff;border:1px solid #D5DCE6;border-radius:14px;padding:14px 16px}
 .kpi span{font-size:12px;color:#4A5A70;font-weight:600}
 .kpi b{display:block;font-size:26px;font-weight:800}
-.kpi.warn b{color:#B4470B}.kpi.bad b{color:#9B1C1C}
+.kpi.warn b{color:#9A6200}.kpi.vio b{color:#4A2FB0}.kpi.bad b{color:#9B1C1C}
+.kpi.warn{border-color:#E5A93B}.kpi.vio{border-color:#A99BE0}.kpi.bad{border-color:#E39A9A}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}
 @media(max-width:980px){.cols{grid-template-columns:1fr}}
 .filters{display:flex;gap:8px;flex-wrap:wrap}
@@ -33,19 +34,26 @@ h1{margin:0;font-size:24px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:12px}
 .tile{background:#fff;border:1.5px solid #D5DCE6;border-radius:14px;padding:12px 14px;text-align:left;display:flex;flex-direction:column;gap:8px;transition:border-color .3s,box-shadow .3s,transform .15s;min-height:132px}
 .tile:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(12,42,77,.1)}
-.tile.alert{border-color:#F26B1F;box-shadow:0 0 0 3px rgba(242,107,31,.18)}
-.tile.off{border-color:#9B1C1C;background:#FDF3F3}
+.tile{position:relative;overflow:hidden}
+.tile::before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:transparent;transition:background .3s}
+.tile.s-away{border-color:#E5A93B;background:#FFF9EC}.tile.s-away::before{background:#D98A00}
+.tile.s-stuck{border-color:#A99BE0;background:#F6F3FE}.tile.s-stuck::before{background:#6B4FD8}
+.tile.s-off{border-color:#E39A9A;background:#FEF3F2}.tile.s-off::before{background:#C62828}
+.tile.flash{box-shadow:0 0 0 3px rgba(12,42,77,.14)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:#4A5A70;align-items:center;margin-left:auto}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .tile.done{opacity:.72}
 .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .sid{font:700 14px 'JetBrains Mono',monospace}
 .dot{width:9px;height:9px;border-radius:50%;background:#3CCB7F;flex:none}
-.dot.idle{background:#E0A100}.dot.off{background:#C62828}.dot.done{background:#8FA6C4}
+.dot.away{background:#D98A00}.dot.stuck{background:#6B4FD8}.dot.off{background:#C62828}.dot.done{background:#8FA6C4}
 .bar{height:6px;border-radius:4px;background:#E3E9F2;overflow:hidden}
 .bar i{display:block;height:100%;background:#0C2A4D;border-radius:4px;transition:width .6s}
 .small{font-size:12px;color:#4A5A70}
 .small b{color:#0C2A4D}
 .chip{display:inline-flex;align-items:center;gap:5px;border-radius:20px;padding:3px 9px;font-size:11.5px;font-weight:700}
-.chip.w{background:#FDE7D8;color:#8A3608}.chip.b{background:#FBE1E1;color:#9B1C1C}.chip.g{background:#DDF0E4;color:#14532D}.chip.n{background:#EEF2F7;color:#4A5A70}
+.chip.w{background:#FDEFC8;color:#7A4B00}.chip.v{background:#E9E3FB;color:#4A2FB0}.chip.b{background:#FBE1E1;color:#9B1C1C}.chip.g{background:#DDF0E4;color:#14532D}.chip.n{background:#EEF2F7;color:#4A5A70}
 .chips{display:flex;gap:5px;flex-wrap:wrap;min-height:22px}
 .feed{background:#fff;border:1px solid #D5DCE6;border-radius:14px;padding:16px;position:sticky;top:12px}
 .feed h2{margin:0 0 10px;font-size:15px}
@@ -77,7 +85,8 @@ h1{margin:0;font-size:24px}
   <div class="kpis" id="kpis"></div>
   <div class="cols">
     <div>
-      <div class="filters" id="filters"></div>
+      <div class="row" style="flex-wrap:wrap;gap:10px"><div class="filters" id="filters"></div>
+      <div class="legend" aria-label="Colour key"><span><i style="background:#3CCB7F"></i>Writing</span><span><i style="background:#D98A00"></i>Away from window</span><span><i style="background:#6B4FD8"></i>Stuck</span><span><i style="background:#C62828"></i>Disconnected</span><span><i style="background:#8FA6C4"></i>Submitted</span></div></div>
       <div class="grid" id="grid"></div>
     </div>
     <aside class="feed"><h2>Alerts as they happen</h2><ol id="feed"></ol></aside>
@@ -117,13 +126,13 @@ const status=s=>s.st==='done'?'done':s.st==='off'?'off':s.awayNow?'away':s.onQ>2
 function render(){
   const left=120*60-simTime; $('#clock').textContent=fmt(left);
   const c={on:0,away:0,stuck:0,off:0,done:0}; students.forEach(s=>c[status(s)]++);
-  $('#kpis').innerHTML=[['Writing now',c.on+c.stuck+c.away,''],['Submitted',c.done,''],['Away from window',c.away,c.away?'warn':''],['Stuck over 4 min',c.stuck,c.stuck?'warn':''],['Disconnected',c.off,c.off?'bad':''],['Average progress','Q'+Math.round(students.reduce((a,s)=>a+s.q,0)/students.length),'']].map(([l,v,k])=>`<div class="kpi ${k}"><span>${l}</span><b>${v}</b></div>`).join('');
+  $('#kpis').innerHTML=[['Writing now',c.on+c.stuck+c.away,''],['Submitted',c.done,''],['Away from window',c.away,c.away?'warn':''],['Stuck over 4 min',c.stuck,c.stuck?'vio':''],['Disconnected',c.off,c.off?'bad':''],['Average progress','Q'+Math.round(students.reduce((a,s)=>a+s.q,0)/students.length),'']].map(([l,v,k])=>`<div class="kpi ${k}"><span>${l}</span><b>${v}</b></div>`).join('');
   $('#filters').innerHTML=[['all','All students'],['attn','Needs attention'],['on','Writing'],['done','Submitted']].map(([k,l])=>`<button data-f="${k}" aria-pressed="${filter===k}">${l}</button>`).join('');
   const show=students.filter(s=>{const st=status(s);return filter==='all'||(filter==='attn'&&['away','stuck','off'].includes(st))||(filter==='on'&&st==='on')||(filter==='done'&&st==='done');});
   $('#grid').innerHTML=show.map(s=>{const st=status(s), sec=SECS[BOUNDS.findIndex(b=>s.q<=b)];
-    const chips=[st==='away'?'<span class="chip w">Away from window</span>':'',st==='stuck'?'<span class="chip w">Stuck '+fmt(s.onQ)+'</span>':'',st==='off'?'<span class="chip b">Disconnected</span>':'',st==='done'?'<span class="chip g">Submitted</span>':'',s.away?`<span class="chip n">Left window ×${s.away}</span>`:'',s.copies?`<span class="chip n">Copy ×${s.copies}</span>`:'',s.extra?`<span class="chip n">+${s.extra} min</span>`:''].join('');
-    return `<button class="tile ${st==='off'?'off':''} ${st==='done'?'done':''} ${s.flash&&st!=='done'||st==='away'?'alert':''}" data-id="${s.id}" aria-label="Student ${s.id}">
-      <div class="row"><span class="sid">${s.id}</span><span class="dot ${st==='off'?'off':st==='done'?'done':st==='away'||st==='stuck'?'idle':''}"></span></div>
+    const chips=[st==='away'?'<span class="chip w">Away from window</span>':'',st==='stuck'?'<span class="chip v">Stuck '+fmt(s.onQ)+'</span>':'',st==='off'?'<span class="chip b">Disconnected</span>':'',st==='done'?'<span class="chip g">Submitted</span>':'',s.away?`<span class="chip n">Left window ×${s.away}</span>`:'',s.copies?`<span class="chip n">Copy ×${s.copies}</span>`:'',s.extra?`<span class="chip n">+${s.extra} min</span>`:''].join('');
+    return `<button class="tile ${['away','stuck','off'].includes(st)?'s-'+st:''} ${st==='done'?'done':''} ${s.flash&&st==='on'?'flash':''}" data-id="${s.id}" aria-label="Student ${s.id}">
+      <div class="row"><span class="sid">${s.id}</span><span class="dot ${st==='on'?'':st}"></span></div>
       <div class="small"><b>Question ${s.q} of ${TOTAL}</b> · ${sec}</div><div class="bar"><i style="width:${s.q/TOTAL*100}%"></i></div>
       <div class="row small"><span>On this question <b>${st==='done'?'–':fmt(s.onQ)}</b></span><span>Score so far <b>${Math.round(s.right/Math.max(1,s.q-1)*100)}%</b></span></div>
       <div class="chips">${chips}</div></button>`;}).join('')||'<p class="small">No students in this view right now.</p>';
@@ -133,7 +142,7 @@ function render(){
 function drawDrawer(){
   const s=open, st=status(s), d=$('#drawer'); if(!d) return;
   d.innerHTML=`<div class="row"><h2>Student ${s.id}</h2><button class="btn" id="x" aria-label="Close">Close</button></div>
-    <div class="chips"><span class="chip ${st==='off'?'b':st==='on'?'g':st==='done'?'g':'w'}">${{on:'Writing',away:'Away from the exam window',stuck:'On one question for a long time',off:'Disconnected',done:'Submitted'}[st]}</span></div>
+    <div class="chips"><span class="chip ${{off:'b',on:'g',done:'g',away:'w',stuck:'v'}[st]}">${{on:'Writing',away:'Away from the exam window',stuck:'On one question for a long time',off:'Disconnected',done:'Submitted'}[st]}</span></div>
     <div class="stats"><div>Question<b>${s.q} / ${TOTAL}</b></div><div>Score so far<b>${Math.round(s.right/Math.max(1,s.q-1)*100)}%</b></div><div>Left window<b>${s.away} times</b></div></div>
     <div class="acts"><button class="btn p" data-a="time">Give 5 minutes extra</button><button class="btn" data-a="msg">Send a message</button><button class="btn" data-a="resume">Allow sign-in again</button><button class="btn" data-a="end">End this exam</button></div>
     <h3 style="margin:6px 0 0;font-size:14px">Activity log (saved with the attempt)</h3><ol class="log">${s.log.slice(0,30).map(([t,x])=>`<li><time>${clockAt(t)}</time><span>${x}</span></li>`).join('')}</ol>`;
