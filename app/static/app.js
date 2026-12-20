@@ -29,12 +29,12 @@ async function api(method, path, body, raw){
   const h = {'X-Requested-With':'exam'};
   if(state.csrf) h['X-CSRF-Token'] = state.csrf;
   let payload;
-  if(raw !== undefined){ h['Content-Type'] = 'text/csv'; payload = raw; }
+  if(raw !== undefined){ h['Content-Type'] = typeof raw === 'string' ? 'text/csv' : 'application/octet-stream'; payload = raw; }
   else if(body !== undefined){ h['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try{ res = await fetch(path, {method, headers:h, body:payload, credentials:'same-origin', cache:'no-store'}); }
   catch(_){ throw Object.assign(new Error('Cannot reach the exam server. Check the connection and try again.'), {status:0}); }
-  if(res.ok && path === '/api/host/export') return res;
+  if(res.ok && (path === '/api/host/export' || path === '/api/host/excel')) return res;
   let data = null; try{ data = await res.json(); }catch(_){}
   if(!res.ok) throw Object.assign(new Error(data && data.error || 'Something went wrong.'), {status:res.status});
   return data;
@@ -53,6 +53,18 @@ const shake = el => { el.classList.remove('shake'); void el.offsetWidth; el.clas
 function fmt(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return [h,m,x].map(n=>String(n).padStart(2,'0')).join(':');}
 const dur = s => s == null ? '—' : s >= 3600 ? `${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}` : `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
 const pct = v => v == null ? '—' : `${v}%`;
+const PAGE = location.pathname.replace(/^\//,'') || 'exam';
+// text with formulas: anything between $...$ is typeset by the bundled KaTeX; everything else is escaped
+function rich(t){
+  const parts = String(t == null ? '' : t).replace(/\\\$/g,'\u0001').split(/(\$\$[^$]+\$\$|\$[^$\n]+\$)/g);
+  return parts.map((p,i) => {
+    if(i % 2 && window.katex){ const d = p.startsWith('$$');
+      try{ return katex.renderToString(p.slice(d?2:1, d?-2:-1).replace(/\u0001/g,'\\$'), {throwOnError:false, displayMode:d, trust:false, strict:'ignore', maxExpand:300}); }catch(_){} }
+    return esc(p).replace(/\u0001/g,'$').replace(/\n/g,'<br>');
+  }).join('');
+}
+const figure = id => id ? `<img class="qimg" src="/api/media/${+id}" alt="Figure for this question">` : '';
+const store = { get(k){ try{ return localStorage.getItem(k); }catch(_){ return null; } }, set(k,v){ try{ localStorage.setItem(k,v); }catch(_){} } };
 
 /* ---------- student: sign-in ---------- */
 let infoPoll = null;
@@ -67,6 +79,7 @@ function loginStatus(){
     : i.status === 'open' ? `<span class="chip ok">${ic('check')} ${esc(i.session)} is open</span>`
     : i.status === 'draft' ? `<span class="chip pts">${ic('clock')} Waiting for the host to open the exam</span>`
     : `<span class="chip neutral">${ic('lock')} This exam has ended</span>`;
+  const l = $('#otherLinks'); if(l) l.innerHTML = (i && i.practice ? `<a class="linkbtn" href="/practice">${ic('bolt')} Practice questions</a>` : '') + (i && i.results ? `<a class="linkbtn" href="/results">${ic('chart')} See my results</a>` : '');
 }
 function renderLogin(){
   clearInterval(tick); document.body.classList.remove('calc-open');
@@ -82,7 +95,8 @@ function renderLogin(){
       <li>${ic('clock')}<span>The timer starts when you begin and does not pause.</span></li>
       <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
     </ul>
-    <button class="btn" type="submit">Begin exam ${ic('arrow','arrow')}</button>
+    <button class="btn" type="submit">Continue ${ic('arrow','arrow')}</button>
+    <div class="linkrow" id="otherLinks"></div>
   </form></section>`;
   loginStatus(); $('#sid').focus();
   clearInterval(infoPoll);
@@ -93,9 +107,32 @@ function renderLogin(){
     const v = $('#sid').value.trim(), err = $('#loginErr');
     const fail = m => { err.textContent = m; err.hidden = false; shake($('#loginForm')); $('#sid').focus(); };
     if(!/^\d{5,12}$/.test(v)) return fail('Enter your student ID using digits only.');
+    if(!state.info || state.info.status !== 'open') return fail(!state.info ? 'Cannot reach the exam server.' : state.info.status === 'draft' ? 'The exam is not open yet. Please wait for the host to start it.' : 'This exam has ended.');
+    clearInterval(infoPoll); renderInstructions(v);
+  });
+}
+// the rules are shown before the clock starts; the attempt begins only when Start is pressed
+function renderInstructions(sid, preview){
+  const i = preview || state.info, lines = String(i.instructions || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const mins = preview ? Math.round(preview.duration_seconds/60) : i.duration_min, nq = preview ? preview.questions.length : i.questions;
+  app.innerHTML = `<section class="view login">${previewBar()}<form class="card wide" id="startForm" novalidate>
+    <div class="badge-ic">${ic('shield')}</div>
+    <h1>Before you start</h1>
+    <div class="tiers"><div>Questions<b>${nq}</b>one at a time</div><div>Time allowed<b>${dur(mins*60)}</b>does not pause</div><div>Student ID<b class="monoid">${esc(sid)}</b>check it is yours</div></div>
+    <ol class="instr">${lines.map(x => `<li>${rich(x)}</li>`).join('')}</ol>
+    <label class="check"><input type="checkbox" id="agree"><span>I have read these instructions and I am ready to begin.</span></label>
+    <p class="formerr" id="startErr" role="alert" hidden></p>
+    <div class="btnrow"><button class="btn ghost" type="button" id="backBtn">Back</button><button class="btn" type="submit" id="startBtn" disabled>Start the exam ${ic('arrow','arrow')}</button></div>
+  </form></section>`;
+  $('#agree').onchange = e => $('#startBtn').disabled = !e.target.checked;
+  $('#backBtn').onclick = () => preview ? exitPreview() : renderLogin();
+  let busy = false;
+  $('#startForm').addEventListener('submit', async e => {
+    e.preventDefault(); if(busy || !$('#agree').checked) return;
+    if(preview){ state.left = preview.duration_seconds; return applyStudent(previewState(), false); }
     busy = true;
-    try{ const st = await api('POST','/api/student/login',{student_id:v}); clearInterval(infoPoll); applyStudent(st, false); }
-    catch(x){ fail(x.message); }
+    try{ applyStudent(await api('POST','/api/student/login',{student_id:sid}), false); }
+    catch(x){ const er = $('#startErr'); er.textContent = x.message; er.hidden = false; shake($('#startForm')); }
     busy = false;
   });
 }
@@ -107,14 +144,34 @@ function applyStudent(st, animate){
   state.cur = st;
   if(st.status !== 'active'){ clearInterval(tick); return renderDone(); }
   state.left = st.seconds_left;
-  if(first){ renderExam(); startTimer(); } else paintQuestion(animate);
+  if(first){ state.warned = WARN_AT.filter(t => st.seconds_left <= t || (st.duration_seconds || 0) < t * 1.5); renderExam(); startTimer(); } else paintQuestion(animate);
 }
+const WARN_AT = [1800, 600, 300, 60];
+function timeWarning(){
+  const t = WARN_AT.find(x => state.left <= x && !state.warned.includes(x)); if(!t) return;
+  state.warned.push(t);
+  $$('.timewarn').forEach(e => e.remove());
+  const w = document.createElement('div'); w.className = 'timewarn'; w.setAttribute('role','alert');
+  w.innerHTML = `${ic('clock')}<span><strong>${t >= 120 ? t/60 + ' minutes' : '1 minute'} left.</strong> ${t <= 300 ? 'Answer every question you can; unanswered questions score zero.' : 'Keep an eye on your pace.'}</span>`;
+  document.body.appendChild(w); setTimeout(() => w.remove(), 9000);
+}
+// things the invigilator is told about. Only during a real exam, never in the host preview.
+let away = false;
+function report(type){ if(state.preview || !state.cur || state.cur.status !== 'active' || !$('#qcard')) return false; api('POST','/api/student/event',{type}).catch(()=>{}); return true; }
+function leftWindow(){ if(!away && report('left_window')) away = true; }
+function cameBack(){ if(!away) return; away = false; if(report('returned')) toast(`${ic('eye')} You left the exam window. This is reported to the invigilator.`); }
+document.addEventListener('visibilitychange', () => document.hidden ? leftWindow() : cameBack());
+addEventListener('blur', leftWindow); addEventListener('focus', cameBack);
+document.addEventListener('fullscreenchange', () => { if(!document.fullscreenElement) report('fullscreen_exit'); });
+['copy','cut','paste'].forEach(n => document.addEventListener(n, e => { if(e.target.closest && e.target.closest('#calc')) return; if(report(n === 'paste' ? 'paste' : 'copy')) e.preventDefault(); }));
+document.addEventListener('contextmenu', e => { if(!state.preview && state.cur && state.cur.status === 'active' && e.target.closest('#qcard')) e.preventDefault(); });
+
 function startTimer(){
   clearInterval(tick);
   let n = 0;
   tick = setInterval(async () => {
     if(state.left > 0) state.left--;
-    paintTimer();
+    paintTimer(); timeWarning();
     if(state.preview){ if(state.left === 0){ clearInterval(tick); state.cur = {...state.cur, status:'submitted'}; renderDone(); } return; }
     // the server keeps the real clock: check in every 30 seconds and when time runs out
     if(state.left === 0 || ++n % 30 === 0){
@@ -165,9 +222,11 @@ function renderExam(){
 function paintQuestion(animate){
   const q = state.cur, card = $('#qcard'); if(!card) return;
   const fill = () => {
-    card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span></div>
-    <h1 class="qtext">${esc(q.text)}</h1>
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt" style="--i:${i}"><input type="radio" name="ans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span><span class="sp"></span>
+      ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
+      <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
+    <h1 class="qtext">${rich(q.text)}</h1>${figure(q.image)}
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt" style="--i:${i}"><input type="radio" name="ans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     <div class="qfoot"><span class="note">${ic('lock')} You cannot return to this question after you continue.</span>
     <button class="btn" data-act="next" disabled>${q.n===q.total?'Submit exam':'Continue'} <kbd>Enter</kbd>${ic('arrow','arrow')}${ic('lock','lockic')}</button></div>`;
     card.classList.remove('out'); card.classList.add('in');
@@ -216,30 +275,42 @@ function renderDone(){
     <h1>${state.preview?'End of the preview':'Your exam is submitted'}</h1>
     <p class="muted donetext">${state.preview?`You went through ${answered} of ${c.total} questions.`:`Student ${esc(c.student_id)}, you answered ${answered} of ${c.total} questions in ${fmt(used)}. Your answers are saved and locked, and are marked automatically.`}</p>
     ${state.preview?`<span class="chip pts">${ic('eye')} Host preview: nothing was recorded</span><button class="btn" data-act="exitpreview">${ic('arrow','arrow')} Back to dashboard</button>`
-      :`<div class="chiprow"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div><button class="btn ghost" id="leave">Sign out of this computer</button>`}</section>`;
+      :`<div class="chiprow"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div>
+        ${c.result_code?`<div class="card codebox"><span class="slabel">Your result code</span><strong class="code">${esc(c.result_code.slice(0,4))} ${esc(c.result_code.slice(4))}</strong><span class="muted small">Write this down or take a photo. When the department releases the results, you will need this code with your student ID to see yours.</span></div>`:''}
+        <button class="btn ghost" id="leave">Sign out of this computer</button>`}</section>`;
+  closeDrawer(true); $$('.timewarn').forEach(e => e.remove());
   const lv=$('#leave'); if(lv) lv.onclick=async()=>{ try{ await api('POST','/api/student/leave',{}); }catch(_){} state.cur=null; studentBoot(); };
+}
+
+function setZoom(z){ z = Math.max(0, Math.min(3, z|0)); document.body.dataset.zoom = z; store.set('examZoom', z); }
+setZoom(+store.get('examZoom') || 0);
+function openFormulas(){
+  const f = state.cur && state.cur.formulas; if(!f) return;
+  drawer('Formula sheet', dhead('', 'Formula sheet', 'You can keep this open while you read the question.') + (f.text ? `<div class="formulas">${rich(f.text)}</div>` : '') + (f.image ? `<img class="qimg" src="/api/media/${+f.image}" alt="Formula sheet">` : ''));
 }
 
 /* ---------- host preview ("View as student"): runs in the browser only, nothing is sent or stored ---------- */
 function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
-function previewState(){ const p=state.preview, q=p.questions[p.i]; return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, seconds_left:state.left}; }
+function previewState(){ const p=state.preview, q=p.questions[p.i]; return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left}; }
 function previewNext(){ const p=state.preview; p.i++; return p.i>=p.questions.length ? {status:'submitted', student_id:'Preview', total:p.questions.length} : previewState(); }
 async function startPreview(){
   try{
     const d = await api('GET','/api/host/preview');
     clearInterval(poll); closeDrawer(true);
-    state.preview = {questions:d.questions, sections:d.sections, i:0, duration:d.duration_seconds};
+    state.preview = {questions:d.questions, sections:d.sections, i:0, duration:d.duration_seconds, formulas:d.formulas};
     state.left = d.duration_seconds; state.cur = null;
-    applyStudent(previewState(), false);
+    renderInstructions('Preview', d);
   }catch(x){ hostError(x); }
 }
-function exitPreview(){ clearInterval(tick); state.preview=null; state.cur=null; document.body.classList.remove('calc-open'); hostBoot(); }
+function exitPreview(){ clearInterval(tick); closeDrawer(true); $$('.timewarn').forEach(e => e.remove()); state.preview=null; state.cur=null; document.body.classList.remove('calc-open'); hostBoot(); }
 
 /* ---------- shared events ---------- */
 app.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]'); if(!a) return;
   if(a.dataset.act==='next') next();
   if(a.dataset.act==='exitpreview') exitPreview();
+  if(a.dataset.act==='formulas') openFormulas();
+  if(a.dataset.act==='zoomin'||a.dataset.act==='zoomout') setZoom((+document.body.dataset.zoom||0)+(a.dataset.act==='zoomin'?1:-1));
   if(a.dataset.act==='calc'){ state.calcOpen=!state.calcOpen; document.body.classList.toggle('calc-open',state.calcOpen); $$('[data-act=calc]').forEach(b=>b.setAttribute('aria-pressed',state.calcOpen)); }
 });
 app.addEventListener('change',e=>{ if(e.target.name==='ans') selectOpt(+e.target.value); });
@@ -370,19 +441,27 @@ function renderDash(animate){
   const main = st==='draft' ? `<button class="btn" id="openBtn" ${bank.exam_questions?'':'disabled'}>${ic('bolt')} Open the exam</button>`
     : st==='open' ? `<button class="btn" id="closeBtn">${ic('lock')} Close the exam</button>` : `<button class="btn" id="newBtn">${ic('copy')} New session</button>`;
   const setup = st!=='draft' ? '' : `<div class="card panel setup"><h2>${ic('gear')} Before you open the exam</h2><ol class="steps">
-      <li class="${bank.questions?'ready':''}"><span class="n">${bank.questions?ic('check'):1}</span><span><strong>Upload the question bank.</strong> ${bank.questions?`${bank.questions} questions are loaded.`:'No questions yet.'}</span></li>
-      <li class="${bank.exam_questions?'ready':''}"><span class="n">${bank.exam_questions?ic('check'):2}</span><span><strong>Check the exam settings.</strong> Each student gets ${bank.exam_questions} questions worth ${bank.exam_points} points, ${ses.duration_min} minutes, pass mark ${ses.pass_mark}%.${bank.exam_questions<bank.questions?' Questions are drawn at random for every student.':''}</span></li>
+      <li class="${bank.questions?'ready':''}"><span class="n">${bank.questions?ic('check'):1}</span><span><strong>Build or upload the question bank.</strong> ${bank.questions?`${bank.questions} exam questions are loaded${bank.practice_questions?`, plus ${bank.practice_questions} practice questions`:''}.`:'No questions yet.'} ${ov.roster?`${ov.roster} students are on the student list.`:'Optional: add a student list so only your students can sign in.'}</span></li>
+      <li class="${bank.exam_questions?'ready':''}"><span class="n">${bank.exam_questions?ic('check'):2}</span><span><strong>Check the exam settings.</strong> Each student gets ${bank.exam_questions} questions worth ${bank.exam_points} points, ${ses.duration_min} minutes, pass mark ${ses.pass_mark}%. ${bank.exam_questions<bank.questions?(ses.same_set?'The questions are picked at random when you open the exam, and every student gets the same ones.':'Each student gets their own random pick.'):'Every question in the bank is used.'}${ses.shuffle_order?' The order differs per student.':''}</span></li>
       <li><span class="n">3</span><span><strong>Try it with View as student,</strong> then open the exam. Students go to <code>${esc(location.origin)}/</code> and enter their ID.</span></li></ol></div>`;
-  const hardest = ov.hardest.length ? `<div class="card tablewrap"><h2 class="tabletitle">${ic('target')} Questions students found hardest</h2><table class="small"><thead><tr><th>Question</th><th>Section</th><th>Points</th><th>Answered correctly</th><th>Most picked</th></tr></thead><tbody>${ov.hardest.map(q=>{const top=q.picks.indexOf(Math.max(...q.picks));return `<tr><td class="qcell">${esc(q.text)}</td><td>${esc(q.section)}</td><td>${q.points}</td><td><span class="mini"><i style="width:${q.percent}%"></i></span><b>${q.percent}%</b> <span class="muted">of ${q.shown}</span></td><td>${'ABCD'[top]}${top===q.correct_option?' (correct)':` (correct is ${'ABCD'[q.correct_option]})`}</td></tr>`;}).join('')}</tbody></table></div>` : '';
+  const hardest = ov.hardest.length ? `<div class="card tablewrap"><h2 class="tabletitle">${ic('target')} Questions students found hardest</h2><table class="small"><thead><tr><th>Question</th><th>Section</th><th>Points</th><th>Answered correctly</th><th>Most picked</th></tr></thead><tbody>${ov.hardest.map(q=>{const top=q.picks.indexOf(Math.max(...q.picks));return `<tr><td class="qcell">${rich(q.text)}</td><td>${esc(q.section)}</td><td>${q.points}</td><td><span class="mini"><i style="width:${q.percent}%"></i></span><b>${q.percent}%</b> <span class="muted">of ${q.shown}</span></td><td>${'ABCD'[top]}${top===q.correct_option?' (correct)':` (correct is ${'ABCD'[q.correct_option]})`}</td></tr>`;}).join('')}</tbody></table></div>` : '';
   app.innerHTML=`<section class="view dash${animate?'':' still'}">
   <div class="dash-top"><h1>${esc(ses.name)}</h1>${status}
     <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral cnt">${bank.questions}</span></button>
-    <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
+    <button class="btn ghost" id="rosterBtn">${ic('users')} Student list <span class="chip neutral cnt">${ov.roster||'off'}</span></button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
-    <button class="btn ghost" id="dlBtn" ${s.students?'':'disabled'}>${ic('download')} Download all results (ZIP)</button>
+    <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     ${main}
     <button class="btn ghost" id="outBtn" aria-label="Sign out">${ic('x')} Sign out</button></div>
+  <div class="toolrow"><span class="slabel">Results</span>
+    <button class="btn ghost" id="dlBtn" ${s.students?'':'disabled'}>${ic('download')} Download all results (ZIP)</button>
+    <button class="btn ghost" id="xlsBtn" ${s.students?'':'disabled'}>${ic('chart')} Excel report with charts</button>
+    <button class="btn ghost" id="printBtn" ${s.submitted?'':'disabled'}>${ic('print')} Print report</button>
+    <button class="btn ghost" id="qualityBtn" ${ov.item_analysis.length?'':'disabled'}>${ic('flag')} Question quality${ov.flagged?` <span class="chip pts cnt">${ov.flagged}</span>`:''}</button>
+    <button class="btn ghost" id="historyBtn">${ic('history')} Past sessions</button>
+    ${ov.backup.configured?`<button class="btn ghost" id="backupBtn">${ic('save')} Back up now</button><span class="chip ${ov.backup.last?(ov.backup.last.ok?'ok':'bad'):'neutral'}">${ov.backup.last?(ov.backup.last.ok?`Backed up ${new Date(ov.backup.last.at*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}`:'Last backup failed'):'No backup yet'}</span>`:''}
+    ${ses.release!=='none'?`<span class="chip ok">${ic('check')} Results released to students</span>`:''}${ses.practice_open?`<span class="chip ${st==='open'?'neutral':'ok'}">${ic('bolt')} Practice ${st==='open'?'paused during the exam':'open'}</span>`:''}</div>
   ${setup}
   <div class="kpis">
     ${kpi(0,'target','Average score',s.average ?? '—','%',s.median==null?'No submitted attempts yet':`Median ${s.median}% · spread ±${s.std_dev ?? 0}`,1)}
@@ -402,13 +481,15 @@ function renderDash(animate){
       <div class="tiers">${ov.levels.map(l=>`<div>${l.points}-point<b>${pct(l.percent)}</b>correct</div>`).join('')}</div></div></div>
   </div>
   ${hardest}
-  <div class="card tablewrap"><table id="stuTable"><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Right / wrong / blank</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
+  <div class="card tablewrap"><table id="stuTable"><thead><tr><th>Student</th><th>Status</th><th>Score</th><th>Right / wrong / blank</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
     <tbody>${ov.students.length?ov.students.map((x,i)=>{const done=x.status==='submitted';
-      return `<tr style="--i:${Math.min(i,20)}"><td class="id">${esc(x.student_id)}</td><td>${done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} Question ${Math.min(x.progress+1,x.questions)} of ${x.questions}</span>`}</td>
+      return `<tr style="--i:${Math.min(i,20)}"><td class="id">${esc(x.student_id)}${x.name?`<span class="sname">${esc(x.name)}</span>`:''}</td><td>${done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} Question ${Math.min(x.progress+1,x.questions)} of ${x.questions}</span>`}${x.flags.left_window?` <span class="chip flagc" title="Times this student left the exam window">${ic('flag')} Left window ×${x.flags.left_window}</span>`:''}${x.flags.copy_paste?` <span class="chip flagc">Copy/paste ×${x.flags.copy_paste}</span>`:''}${x.extra_minutes?` <span class="chip neutral">+${x.extra_minutes} min</span>`:''}</td>
       <td>${done?`<span class="mini"><i style="width:${x.percent}%"></i></span><b>${x.percent}%</b> <span class="muted">${x.points}/${x.total_points}</span>`:'—'}</td><td>${x.correct} / ${x.incorrect} / ${done?x.unanswered:'—'}</td><td>${done?dur(x.seconds_used):'—'}</td><td>${done?esc(x.strongest):'—'}</td><td>${done?esc(x.weakest):'—'}</td>
-      <td class="right">${!done&&st==='open'?`<button class="linkbtn" data-resume="${x.id}" data-sid="${esc(x.student_id)}">${x.resume_ok?`${ic('check')} Sign-in allowed`:`${ic('id')} Allow sign-in again`}</button> `:''}<button class="linkbtn" data-att="${x.id}">${ic('eye')} View attempt ${ic('arrow')}</button></td></tr>`;}).join(''):`<tr><td colspan="8" class="muted empty">No students have signed in yet.</td></tr>`}</tbody></table></div>
+      <td class="right">${!done&&st==='open'?`<button class="linkbtn" data-extra="${x.id}" data-sid="${esc(x.student_id)}">${ic('clock')} Extra time</button> <button class="linkbtn" data-resume="${x.id}" data-sid="${esc(x.student_id)}">${x.resume_ok?`${ic('check')} Sign-in allowed`:`${ic('id')} Allow sign-in again`}</button> `:''}<button class="linkbtn" data-att="${x.id}">${ic('eye')} View attempt ${ic('arrow')}</button></td></tr>`;}).join(''):`<tr><td colspan="8" class="muted empty">No students have signed in yet.</td></tr>`}</tbody></table></div>
   </section>`;
-  $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview; $('#settingsBtn').onclick=openSettings; $('#dlBtn').onclick=exportAll;
+  $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview; $('#settingsBtn').onclick=openSettings; $('#dlBtn').onclick=()=>exportAll(); $('#xlsBtn').onclick=()=>exportAll(null,true);
+  $('#rosterBtn').onclick=openRoster; $('#qualityBtn').onclick=openQuality; $('#historyBtn').onclick=openHistory; $('#printBtn').onclick=()=>printDoc(sessionReport(state.ov));
+  const bb=$('#backupBtn'); if(bb) bb.onclick=async()=>{ bb.disabled=true; try{ const r=await api('POST','/api/host/backup',{}); toast(`${ic(r.ok?'check':'x')} ${esc(r.message)}`); await loadDash(false); }catch(x){ hostError(x); } };
   $('#outBtn').onclick=async()=>{ try{ await api('POST','/api/host/logout',{}); }catch(_){} state.csrf=null; renderHostLogin(); };
   const act=(id,title,text,ok,path,body,done)=>{ const b=$(id); if(b) b.onclick=async()=>{ const r=await confirmBox(title,text,ok,body); if(r===null) return; try{ await api('POST',path,r||{}); toast(`${ic('check')} ${done}`); await loadDash(true); }catch(x){ hostError(x); } }; };
   act('#openBtn','Open the exam?',`Students will be able to sign in and start. Each gets ${bank.exam_questions} questions and ${ses.duration_min} minutes. After this, the question bank and exam settings cannot be changed for this session.`,'Open the exam','/api/host/open',null,'The exam is open.');
@@ -416,6 +497,7 @@ function renderDash(animate){
   act('#newBtn','Start a new session?','The current results stay saved on the Pi. Download them first if you have not. The new session keeps the question bank and settings and starts with no students.','Start new session','/api/host/session','name','New session started.');
   $('#stuTable').addEventListener('click',async e=>{
     const b=e.target.closest('[data-att]'); if(b) return openAttempt(+b.dataset.att);
+    const xt=e.target.closest('[data-extra]'); if(xt) return extraTime(+xt.dataset.extra, xt.dataset.sid);
     const r=e.target.closest('[data-resume]'); if(!r) return;
     const ok=await confirmBox('Allow this student to sign in again?',`Use this when student ${r.dataset.sid}'s computer or browser has failed. They can sign in once more with the same ID and carry on from the same question with the same clock. The old browser window stops working.`,'Allow sign-in');
     if(ok===null) return;
@@ -433,21 +515,55 @@ function replayCharts(animate){
   $$('[data-count]').forEach(e=>{const to=+e.dataset.count,suf=e.dataset.suf;
     const t0=performance.now(); (function step(t){const p=Math.min(1,(t-t0)/900);e.textContent=(p<1?Math.round(to*(1-Math.pow(1-p,3))):to)+suf;if(p<1)requestAnimationFrame(step);})(t0);});
 }
-async function exportAll(){
-  const b=$('#dlBtn'); b.disabled=true;
+async function extraTime(id, sid){
+  const r=await confirmBox('Give extra time',`Add minutes to the clock of student ${sid} only, for example after a computer problem. This is recorded with the attempt.`,'Add the time',{name:'minutes',label:'Extra minutes (1 to 120)',type:'number',value:'5'});
+  if(r===null) return;
+  try{ await api('POST','/api/host/extra-time',{id, minutes:Math.floor(+r.minutes)}); toast(`${ic('check')} Student ${esc(sid)} has ${Math.floor(+r.minutes)} more minutes.`); closeDrawer(true); await loadDash(false); }catch(x){ hostError(x); }
+}
+function printDoc(html){
+  let a=$('#printArea'); if(!a){ a=document.createElement('div'); a.id='printArea'; document.body.appendChild(a); }
+  a.innerHTML=`<div class="phead"><img src="/seal.png" alt=""><img src="/coe.png" alt=""><div><strong>Prince Mohammad Bin Fahd University</strong><span>Electrical Engineering Department · Mock Exit Exam</span></div></div>${html}<p class="pfoot">Printed ${new Date().toLocaleString()}</p>`;
+  document.body.classList.add('printing');
+  const done=()=>{ document.body.classList.remove('printing'); removeEventListener('afterprint',done); };
+  addEventListener('afterprint',done);
+  window.print();
+}
+const ptable=(head,rows)=>`<table><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+function sessionReport(ov){
+  const s=ov.stats, ses=ov.session, done=ov.students.filter(x=>x.status==='submitted');
+  return `<h1>${esc(ses.name)}: session report</h1><p>${new Date(ses.created_at*1000).toLocaleDateString()} · ${s.submitted} submitted of ${s.students} students · ${ov.bank.exam_questions} questions, ${ov.bank.exam_points} points · ${ses.duration_min} minutes · pass mark ${ses.pass_mark}%</p>
+    ${ptable(['Average','Median','Lowest','Highest','Spread (SD)','Passed','Pass rate','Average time'],[[pct(s.average),pct(s.median),pct(s.lowest),pct(s.highest),s.std_dev??'—',`${s.passed} of ${s.submitted}`,pct(s.pass_rate),dur(s.average_seconds)]])}
+    <h2>Score distribution</h2>${ptable(s.histogram.map((_,i)=>`${i*10}–${i<9?i*10+9:100}%`),[s.histogram])}
+    <h2>Average by section</h2>${ptable(['Section','Average'],ov.sections.map(x=>[esc(x.section),pct(x.percent)]))}
+    ${ov.outcomes.length?`<h2>Average by learning outcome</h2>${ptable(['Outcome','Average'],ov.outcomes.map(x=>[esc(x.outcome),pct(x.percent)]))}`:''}
+    <h2>Accuracy by question weight</h2>${ptable(ov.levels.map(l=>`${l.points}-point`),[ov.levels.map(l=>pct(l.percent))])}
+    <h2>Students</h2>${ptable(['Student ID','Name','Score','Points','Result','Time','Strongest','Weakest'],done.map(x=>[esc(x.student_id),esc(x.name),x.percent+'%',`${x.points}/${x.total_points}`,x.passed?'Passed':'Not passed',dur(x.seconds_used),esc(x.strongest||''),esc(x.weakest||'')]))}
+    <h2>Hardest questions</h2>${ptable(['Question','Section','Points','Correct','Notes'],ov.item_analysis.slice(0,10).map(q=>[rich(q.text),esc(q.section),q.points,`${q.percent}% of ${q.shown}`,esc(q.flags.join(' '))]))}`;
+}
+function attemptReport(a){
+  return `<h1>Student report: ${esc(a.student_id)}${a.name?' · '+esc(a.name):''}</h1><p>${esc(a.session)} · ${new Date(a.started_at*1000).toLocaleString()} · ${a.status==='submitted'?'submitted':'in progress'}</p>
+    ${ptable(['Score','Points','Result','Correct','Incorrect','Unanswered','Time used'],[[a.percent+'%',`${a.points}/${a.total_points}`,a.passed?'Passed':`Below ${a.pass_mark}%`,a.correct,a.incorrect,a.unanswered,dur(a.seconds_used)]])}
+    <h2>By section</h2>${ptable(['Section','Points','Score'],a.sections.map(x=>[esc(x.section),`${x.got}/${x.total}`,x.percent+'%']))}
+    ${a.outcomes.length?`<h2>By learning outcome</h2>${ptable(['Outcome','Points','Score'],a.outcomes.map(x=>[esc(x.outcome),`${x.got}/${x.total}`,x.percent+'%']))}`:''}
+    <h2>By question weight</h2>${ptable(a.levels.map(l=>`${l.points}-point`),[a.levels.map(l=>`${l.correct} of ${l.count}`)])}
+    <p><strong>Strongest:</strong> ${esc(a.strongest||'—')} · <strong>Needs work:</strong> ${esc(a.weakest||'—')}</p>
+    <h2>Question by question</h2>${ptable(['#','Section','Pts','Question','Chosen','Correct','Result','Time'],a.items.map(q=>[q.n,esc(q.section),q.points,rich(q.text),q.choice===null?'—':`${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}`,`${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}`,q.is_correct?'Right':q.choice===null?'Blank':'Wrong',q.seconds==null?'':dur(Math.round(q.seconds))]))}`;
+}
+async function exportAll(sessionId, excel){
+  const b=$(excel?'#xlsBtn':'#dlBtn'); if(b) b.disabled=true;
   try{
-    const res=await api('POST','/api/host/export',{}), name=res.headers.get('X-Export-Name')||'results.zip', blob=await res.blob();
+    const res=await api('POST',excel?'/api/host/excel':'/api/host/export',sessionId?{session:sessionId}:{}), name=res.headers.get('X-Export-Name')||'results.zip', blob=await res.blob();
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),10000);
-    toast(`${ic('download')} Downloaded ${esc(name)}. The same folder and ZIP are saved on the Pi in data/exports.`);
+    toast(excel?`${ic('download')} Downloaded ${esc(name)}. Open it in Excel for the dashboard and charts.`:`${ic('download')} Downloaded ${esc(name)}. It includes the Excel workbook, and the same folder and ZIP are saved on the Pi in data/exports.`);
   }catch(x){ hostError(x); }
-  b.disabled=false;
+  if(b) b.disabled=false;
 }
 
 /* ---------- drawers, dialogs, toasts ---------- */
-function drawer(label, html){
+function drawer(label, html, cls){
   closeDrawer(true);
   const wrap=document.createElement('div'); wrap.id='drawerWrap';
-  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="${esc(label)}">${html}</aside>`;
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer ${cls||''}" role="dialog" aria-modal="true" aria-label="${esc(label)}">${html}</aside>`;
   document.body.appendChild(wrap);
   $('#dClose',wrap).focus(); $('#dClose',wrap).onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
@@ -458,69 +574,181 @@ function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduc
 let toastT; function toast(html){$$('.toast').forEach(t=>t.remove()); const t=document.createElement('div'); t.className='toast'; t.setAttribute('role','status'); t.innerHTML=html; document.body.appendChild(t); clearTimeout(toastT); toastT=setTimeout(()=>t.remove(),5200);}
 // resolves to null when cancelled; to {} when confirmed, or {field: value} when the dialog asks for a text value
 function confirmBox(title,text,ok,field){
+  if(typeof field==='string') field={name:field};
   return new Promise(resolve=>{
     const w=document.createElement('div'); w.id='modalWrap';
     w.innerHTML=`<div class="scrim"></div><form class="modal card" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>
-      ${field?`<label class="field">Session name<input id="mField" maxlength="80" required></label>`:''}
+      ${field?`<label class="field">${esc(field.label||'Session name')}<input id="mField" maxlength="80" type="${field.type||'text'}" value="${esc(field.value||'')}" required></label>`:''}
       <div class="btnrow"><button type="button" class="btn ghost" id="mNo">Cancel</button><button class="btn" type="submit">${esc(ok)}</button></div></form>`;
     document.body.appendChild(w);
     const done=v=>{w.remove();resolve(v);};
     (field?$('#mField',w):$('#mNo',w)).focus();
     $('#mNo',w).onclick=()=>done(null); $('.scrim',w).onclick=()=>done(null);
     w.addEventListener('keydown',e=>{if(e.key==='Escape')done(null);});
-    $('form',w).addEventListener('submit',e=>{e.preventDefault(); if(field){const v=$('#mField',w).value.trim(); if(!v) return; done({[field]:v});} else done({});});
+    $('form',w).addEventListener('submit',e=>{e.preventDefault(); if(field){const v=$('#mField',w).value.trim(); if(!v) return; done({[field.name||field]:v});} else done({});});
   });
 }
 
 /* ---------- host: one student's attempt (read-only: there is nothing here that can change it) ---------- */
 async function openAttempt(id){
   let a; try{ a=await api('GET','/api/host/attempt/'+id); }catch(x){ return hostError(x); }
-  const C=2*Math.PI*49, done=a.status==='submitted', pm=state.ov.session.pass_mark, sc=Math.round(a.percent);
+  const C=2*Math.PI*49, done=a.status==='submitted', pm=a.pass_mark, sc=Math.round(a.percent);
   const when=t=>t?new Date(t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
-  const wrap=drawer(`Attempt for student ${a.student_id}`, dhead(`<span class="chip neutral">${ic('lock')} Read-only record</span>`,`Student ${esc(a.student_id)}`,
+  const EV={left_window:'Left the exam window',returned:'Came back to the exam window',fullscreen_exit:'Left full screen',copy:'Tried to copy',paste:'Tried to paste'};
+  const wrap=drawer(`Attempt for student ${a.student_id}`, dhead(`<span class="chip neutral">${ic('lock')} Read-only record</span>`,`${a.name?esc(a.name)+' · ':'Student '}${esc(a.student_id)}`,
       `${done?'Submitted':'In progress'} · started ${when(a.started_at)} · ${dur(a.seconds_used)} used · ${a.points} of ${a.total_points} points · marked automatically`)+`
     <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${sc} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-a.percent/100)}"/></svg><b>${sc}%</b></div>
       <div class="chipcol">${done?`<span class="chip ${a.passed?'ok':'bad'}">${ic(a.passed?'check':'x')} ${a.passed?'Passed':`Below the ${pm}% pass mark`}</span><span class="chip ok">${ic('trophy')} Strongest: ${esc(a.strongest)}</span><span class="chip bad">${ic('target')} Needs work: ${esc(a.weakest)}</span>`:`<span class="chip pts">${ic('clock')} Still writing: question ${Math.min(a.progress+1,a.questions)} of ${a.questions}</span>`}</div></div>
     <div class="tiers"><div>Correct<b>${a.correct}</b>of ${a.questions}</div><div>Incorrect<b>${a.incorrect}</b>answered wrong</div><div>Unanswered<b>${a.unanswered}</b>${done?'ran out of time':'so far'}</div></div>
+    <div class="btnrow"><button class="btn ghost" id="aPrint">${ic('print')} Print or save as PDF</button>${!done&&state.ov.session.status==='open'&&a.session===state.ov.session.name?`<button class="btn ghost" id="aExtra">${ic('clock')} Extra time</button>`:''}</div>
+    <p class="muted small nomargin">Result code for this student: <strong class="monoid">${esc(a.result_code)}</strong>${a.extra_minutes?` · ${a.extra_minutes} extra minutes given`:''}</p>
+    ${a.events.length?`<div><h3 class="h3 mb12">${ic('flag')} Invigilation log</h3><ol class="evlog">${a.events.map(e=>`<li><time>${new Date(e.at*1000).toLocaleTimeString()}</time>${EV[e.type]||esc(e.type)}</li>`).join('')}</ol></div>`:''}
     <div><h3 class="h3 mb12">By section</h3><div class="sbars">${a.sections.map((x,i)=>`<div class="sbar"><span>${esc(x.section)}</span><div class="tr"><i style="--i:${i}" data-w="${x.percent}"></i></div><b>${x.percent}%</b></div>`).join('')}</div></div>
+    ${a.outcomes.length?`<div><h3 class="h3 mb12">By learning outcome</h3><div class="sbars">${a.outcomes.map((x,i)=>`<div class="sbar"><span>${esc(x.outcome)}</span><div class="tr"><i style="--i:${i}" data-w="${x.percent}"></i></div><b>${x.percent}%</b></div>`).join('')}</div></div>`:''}
     <div><h3 class="h3 mb12">By question weight</h3><div class="tiers">${a.levels.map(l=>`<div>${l.points}-point<b>${pct(l.percent)}</b>${l.correct} of ${l.count} correct</div>`).join('')}</div></div>
     <div><h3 class="h3 mb12">Question by question</h3><ol class="qlist">${a.items.map((q,i)=>{const ans=q.choice!==null;
-      return `<li style="--i:${Math.min(i,12)}"><span class="st ${q.is_correct?'ok':ans?'bad':'none'}">${ic(q.is_correct?'check':ans?'x':'clock')}</span><span><strong>Q${q.n}</strong> · ${esc(q.section)} · ${q.points} pt · ${q.awarded} awarded</span><span class="muted">${q.seconds==null?'':`${Math.floor(q.seconds/60)}m ${Math.round(q.seconds%60)}s`}</span>
-        <div class="qd"><p>${esc(q.text)}</p>${ans?`<span class="${q.is_correct?'good':'wrong'}">Chose ${'ABCD'[q.choice]}. ${esc(q.options[q.choice])}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${esc(q.options[q.correct])}</span>`}</div></li>`;}).join('')}</ol></div>`);
+      return `<li style="--i:${Math.min(i,12)}"><span class="st ${q.is_correct?'ok':ans?'bad':'none'}">${ic(q.is_correct?'check':ans?'x':'clock')}</span><span><strong>Q${q.n}</strong> · ${esc(q.section)} · ${q.points} pt · ${q.awarded} awarded${q.outcome?` · ${esc(q.outcome)}`:''}</span><span class="muted">${q.seconds==null?'':`${Math.floor(q.seconds/60)}m ${Math.round(q.seconds%60)}s`}</span>
+        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${ans?`<span class="${q.is_correct?'good':'wrong'}">Chose ${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}</span>`}</div></li>`;}).join('')}</ol></div>`);
+  $('#aPrint').onclick=()=>printDoc(attemptReport(a));
+  const ax=$('#aExtra'); if(ax) ax.onclick=()=>extraTime(a.id,a.student_id);
   requestAnimationFrame(()=>requestAnimationFrame(()=>{$$('.sbar i',wrap).forEach(e=>e.style.width=e.dataset.w+'%');const fg=$('.fg',wrap);fg.style.strokeDashoffset=fg.dataset.off;}));
 }
 
-/* ---------- host: question bank upload ---------- */
+/* ---------- host: question bank (build it here, or upload a file) ---------- */
 const CSV_HEAD='section,points,question,option_a,option_b,option_c,option_d,correct';
-function openBank(){
-  const draft=state.ov.session.status==='draft', bp=state.ov.bank.blueprint;
-  const cur=bp.length?`<div class="tablewrap flat"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Total</th></tr></thead><tbody>${bp.map(b=>`<tr><td>${esc(b.section)}</td><td>${b.available[0]}</td><td>${b.available[1]}</td><td>${b.available[2]}</td><td><b>${b.available.reduce((x,y)=>x+y,0)}</b></td></tr>`).join('')}</tbody></table></div>`:`<p class="muted">No questions have been uploaded yet.</p>`;
-  const wrap=drawer('Question bank', dhead('','Question bank','Upload the questions before the exam starts. The bank locks when the exam is opened.')+`
-    <div><h3 class="h3 mb12">In the bank now: ${state.ov.bank.questions} questions</h3>${cur}</div>
-    ${draft?`<div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted helptext">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel can save as "CSV UTF-8".</p>
-      <pre class="code" id="tpl"></pre><a class="linkbtn" href="/sample-questions.csv" download>${ic('download')} Download a sample file</a></div>
-    <div><h3 class="h3">2. Upload it</h3><p class="muted helptext">The file is checked first. If every row is valid it replaces the whole bank; if not, nothing changes and you get a list of rows to fix.</p>
-      <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong> or drop it here</span></label></div>
-    <div id="bankOut" aria-live="polite"></div>`:`<span class="chip neutral">${ic('lock')} Locked: this session has been opened. Start a new session to change the bank.</span>`}`);
+async function openBank(){
+  let list; try{ list=await api('GET','/api/host/questions'); }catch(x){ return hostError(x); }
+  const draft=list.editable, qs=list.questions, secs=[...new Set(qs.map(q=>q.section))];
+  const nPrac=qs.filter(q=>q.practice).length, nPic=qs.filter(q=>q.image).length;
+  const wrap=drawer('Question bank', dhead('','Question bank',draft?'Write questions here one at a time, or upload a file. The bank locks when the exam is opened.':'This session has been opened, so the bank is locked. Start a new session to change it.')+`
+    <div class="tiers"><div>Exam questions<b>${qs.length-nPrac}</b>in ${new Set(qs.filter(q=>!q.practice).map(q=>q.section)).size} sections</div><div>Practice questions<b>${nPrac}</b>never used in the exam</div><div>With a picture<b>${nPic}</b>pictures are optional</div></div>
+    <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a></div>
+    ${draft?`<details class="pctbox" ${qs.length?'':'open'}><summary>${ic('upload')} Upload a file instead</summary>
+      <p class="muted helptext">A CSV file with one question per row. Points must be 1, 2 or 4, and correct is A, B, C or D. Optional extra columns: <code>image</code>, <code>outcome</code>, <code>explanation</code>, <code>practice</code> (yes for practice questions). If any question has a picture, put the CSV and the pictures in one ZIP file. A valid file replaces the whole bank; if any row is wrong, nothing changes.</p>
+      <pre class="code" id="tpl"></pre><a class="linkbtn" href="/sample-questions.csv" download>${ic('download')} Download a sample file</a>
+      <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,.zip,text/csv,application/zip">${ic('upload')}<span><strong>Choose a CSV or ZIP file</strong> or drop it here</span></label>
+      <div id="bankOut" aria-live="polite"></div></details>`:''}
+    ${qs.length?`<div class="fields"><label class="field">Section<select id="fSec"><option value="">All sections</option>${secs.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label><label class="field">Search<input id="fText" placeholder="words in the question"></label></div>
+    <ol class="qlist bank" id="bankList"></ol>`:`<p class="muted">The bank is empty. Add your first question or upload a file.</p>`}`,'wide');
+  const paint=()=>{ const el=$('#bankList'); if(!el) return; const sec=$('#fSec').value, t=$('#fText').value.trim().toLowerCase();
+    const show=qs.filter(q=>(!sec||q.section===sec)&&(!t||q.text.toLowerCase().includes(t)));
+    el.innerHTML=show.slice(0,60).map(q=>`<li><span class="st none">${q.points}</span><span><strong>${esc(q.section)}</strong> · ${q.points} pt${q.practice?' · <span class="chip pts cnt">Practice</span>':''}${q.outcome?` · ${esc(q.outcome)}`:''}</span>
+      <span>${draft?`<button class="linkbtn" data-edit="${q.id}">${ic('edit')} Edit</button><button class="linkbtn danger" data-del="${q.id}">${ic('trash')} Delete</button>`:''}</span>
+      <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.options.map((o,i)=>`<span class="${i===q.correct?'good':''}">${'ABCD'[i]}. ${rich(o)}${i===q.correct?' (correct)':''}</span>`).join('')}${q.explanation?`<span class="explain">${rich(q.explanation)}</span>`:''}</div></li>`).join('')
+      +(show.length>60?`<li class="more">Showing 60 of ${show.length}. Use the section filter or search to narrow the list.</li>`:'')+(show.length?'':'<li class="more">No questions match.</li>'); };
+  if(qs.length){ $('#fSec').onchange=paint; $('#fText').oninput=paint; paint();
+    $('#bankList').addEventListener('click',async e=>{
+      const ed=e.target.closest('[data-edit]'); if(ed) return openEditor(qs.find(q=>q.id===+ed.dataset.edit), secs);
+      const del=e.target.closest('[data-del]'); if(!del) return;
+      if(await confirmBox('Delete this question?','It is removed from the bank. This cannot be undone.','Delete')===null) return;
+      try{ await api('POST','/api/host/question',{id:+del.dataset.del,delete:true}); await loadDash(false); openBank(); }catch(x){ hostError(x); } }); }
   if(!draft) return;
-  $('#tpl').textContent=CSV_HEAD+'\nCircuits,2,"Question text",Option A,Option B,Option C,Option D,B';
+  $('#addQ').onclick=()=>openEditor(null, secs);
+  $('#tpl').textContent=CSV_HEAD+',image,outcome,explanation,practice\nCircuits,2,"What is $V$ across 2 Ω at 3 A?",6 V,5 V,1.5 V,0.67 V,A,,LO1,"$V = IR$",';
   const out=$('#bankOut');
   const send=async f=>{
     if(!f) return;
-    if(f.size>3*1024*1024){ out.innerHTML=`<span class="chip bad">${ic('x')} The file is larger than 3 MB.</span>`; return; }
+    if(f.size>30*1024*1024){ out.innerHTML=`<span class="chip bad">${ic('x')} The file is larger than 30 MB.</span>`; return; }
     out.innerHTML=`<span class="chip neutral">${ic('clock')} Checking ${esc(f.name)}…</span>`;
     try{
-      const r=await api('POST','/api/host/bank',undefined,await f.text());
-      if(r.ok){ closeDrawer(); await loadDash(true); toast(`${ic('check')} Question bank replaced: ${r.count} questions. Set how many to use in Exam settings.`); }
+      const r=await api('POST','/api/host/bank',undefined,f);
+      if(r.ok){ await loadDash(true); openBank(); toast(`${ic('check')} Question bank replaced: ${r.count} exam questions${r.practice?`, ${r.practice} practice questions`:''}${r.images?`, ${r.images} pictures`:''}. Set how many to use in Exam settings.`); }
       else out.innerHTML=`<div class="bankres"><span class="chip bad">${ic('x')} ${esc(f.name)} needs fixing. Nothing was changed.</span><ul class="errs">${r.errors.slice(0,12).map(e=>`<li>${esc(e)}</li>`).join('')}${r.errors.length>12?`<li>and ${r.errors.length-12} more</li>`:''}</ul></div>`;
     }catch(x){ if(x.status===401) return hostError(x); out.innerHTML=`<span class="chip bad">${ic('x')} ${esc(x.message)}</span>`; }
-    $('#bankFile').value='';
+    const bf=$('#bankFile'); if(bf) bf.value='';
   };
   $('#bankFile').onchange=e=>send(e.target.files[0]);
   const drop=$('#drop');
   ['dragover','dragenter'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over');}));
   ['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('over');}));
   drop.addEventListener('drop',e=>send(e.dataTransfer.files[0]));
+}
+function openEditor(q, secs){
+  const n=!q; q=q||{section:store.get('lastSection')||secs[0]||'',points:1,text:'',options:['','','',''],correct:0,outcome:'',explanation:'',practice:false,image:null};
+  const wrap=drawer(n?'Add a question':'Edit question', dhead('',n?'Add a question':'Edit question','Formulas go between dollar signs, for example <code>$V = IR$</code> or <code>$\\frac{1}{2}CV^2$</code>. The preview shows what students will see.')+`
+    <form id="qForm" class="qform" novalidate>
+    <div class="fields"><label class="field wide">Section<input id="qSec" list="secList" maxlength="60" value="${esc(q.section)}" placeholder="e.g. Circuits"><datalist id="secList">${secs.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="field">Points<select id="qPts">${[1,2,4].map(p=>`<option ${p===q.points?'selected':''}>${p}</option>`).join('')}</select></label>
+      <label class="field">Used for<select id="qPrac"><option value="0">The exam</option><option value="1" ${q.practice?'selected':''}>Practice only</option></select></label>
+      <label class="field wide">Question<textarea id="qText" rows="4" maxlength="2000">${esc(q.text)}</textarea></label></div>
+    <fieldset class="optset"><legend>Options. Select the correct one.</legend>${q.options.map((o,i)=>`<label class="optrow"><input type="radio" name="qCor" value="${i}" ${i===q.correct?'checked':''} aria-label="Option ${'ABCD'[i]} is correct"><span class="letter">${'ABCD'[i]}</span><input class="qOpt" maxlength="500" value="${esc(o)}" aria-label="Option ${'ABCD'[i]}"></label>`).join('')}</fieldset>
+    <div class="fields"><label class="field wide">Picture (optional: PNG, JPEG, GIF or WebP, up to 2 MB)<input type="file" id="qImg" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+      ${q.image?`<div class="field wide">${figure(q.image)}<label class="check"><input type="checkbox" id="qImgDel"><span>Remove this picture</span></label></div>`:''}
+      <label class="field wide">Learning outcome (optional)<input id="qOut" maxlength="80" value="${esc(q.outcome)}" placeholder="e.g. LO2 Circuit analysis"></label>
+      <label class="field wide">Explanation (optional; shown in practice mode and in released reviews)<textarea id="qExp" rows="3" maxlength="2000">${esc(q.explanation)}</textarea></label></div>
+    <div><h3 class="h3 mb12">Preview</h3><div class="card qprev" id="qPrev"></div></div>
+    <p class="formerr" id="qErr" role="alert" hidden></p>
+    <div class="btnrow"><button class="btn" type="submit">${ic('check')} Save</button>${n?`<button class="btn ghost" type="button" id="qMore">Save and add another</button>`:''}<button class="btn ghost" type="button" id="qCancel">Cancel</button></div></form>`,'wide');
+  const read=()=>({section:$('#qSec').value.trim(),points:+$('#qPts').value,text:$('#qText').value.trim(),options:$$('.qOpt',wrap).map(e=>e.value.trim()),correct:+($('input[name=qCor]:checked',wrap)||{value:0}).value,outcome:$('#qOut').value.trim(),explanation:$('#qExp').value.trim(),practice:$('#qPrac').value==='1'});
+  const prev=()=>{ const v=read(); $('#qPrev').innerHTML=`<h1 class="qtext">${rich(v.text)||'<span class="muted">Your question appears here.</span>'}</h1><div class="opts">${v.options.map((o,i)=>`<div class="opt ${i===v.correct?'right':''}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span></div>`).join('')}</div>${v.explanation?`<p class="explain">${rich(v.explanation)}</p>`:''}`; };
+  wrap.addEventListener('input',prev); wrap.addEventListener('change',prev); prev();
+  $('#qCancel').onclick=()=>openBank();
+  let busy=false;
+  const save=async again=>{
+    if(busy) return; const v=read(), er=$('#qErr'), fail=m=>{er.textContent=m;er.hidden=false;er.scrollIntoView({block:'nearest'});};
+    if(!v.section) return fail('Give the section a name.');
+    if(!v.text) return fail('Write the question.');
+    if(v.options.some(o=>!o)) return fail('Fill in all four options.');
+    if(new Set(v.options).size<4) return fail('Two options are the same.');
+    const f=$('#qImg').files[0]; if(f&&f.size>2*1024*1024) return fail('The picture is larger than 2 MB.');
+    busy=true;
+    try{
+      const r=await api('POST','/api/host/question',q.id?{id:q.id,question:v}:{question:v}), id=q.id||r.id;
+      if(f) await api('POST','/api/host/question-image?id='+id,undefined,f);
+      else if($('#qImgDel')&&$('#qImgDel').checked) await api('POST','/api/host/question-image?id='+id,undefined,new Blob([]));
+      store.set('lastSection',v.section);
+      await loadDash(false); toast(`${ic('check')} Question saved.`);
+      again?openEditor(null,[...new Set(secs.concat(v.section))]):openBank();
+    }catch(x){ busy=false; if(x.status===401) return hostError(x); fail(x.message); }
+  };
+  $('#qForm').addEventListener('submit',e=>{e.preventDefault();save(false);});
+  const more=$('#qMore'); if(more) more.onclick=()=>save(true);
+  $('#qSec').focus();
+}
+
+/* ---------- host: student list ---------- */
+function openRoster(){
+  const n=state.ov.roster, closed=state.ov.session.status==='closed';
+  drawer('Student list', dhead('','Student list','Optional. With a list, only the students on it can sign in, and their names appear in the results.')+`
+    <div class="tiers"><div>On the list<b>${n||'—'}</b>${n?'students':'no list: any ID can sign in'}</div></div>
+    ${closed?`<span class="chip neutral">${ic('lock')} This session is closed. Start a new session to change the list.</span>`:`
+    <div><h3 class="h3">Upload the list</h3><p class="muted helptext">A CSV file with two columns. It replaces the current list. You can add late students during the exam by uploading the full list again.</p>
+      <pre class="code">student_id,name\n202100417,Sara Ahmed\n202100418,Omar Khalid</pre>
+      <label class="drop"><input type="file" id="rosterFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong></span></label></div>
+    <div id="rosterOut" aria-live="polite"></div>
+    ${n?`<button class="btn ghost" id="rosterOff">${ic('trash')} Remove the list (any ID can sign in)</button>`:''}`}`);
+  if(closed) return;
+  const send=async body=>{ const out=$('#rosterOut');
+    try{ const r=await api('POST','/api/host/roster',undefined,body);
+      if(r.ok){ await loadDash(false); openRoster(); toast(`${ic('check')} ${r.count?`Student list saved: ${r.count} students.`:'Student list removed.'}`); }
+      else out.innerHTML=`<div class="bankres"><span class="chip bad">${ic('x')} The file needs fixing. Nothing was changed.</span><ul class="errs">${r.errors.slice(0,12).map(e=>`<li>${esc(e)}</li>`).join('')}</ul></div>`;
+    }catch(x){ if(x.status===401) return hostError(x); out.innerHTML=`<span class="chip bad">${ic('x')} ${esc(x.message)}</span>`; } };
+  $('#rosterFile').onchange=e=>{ if(e.target.files[0]) send(e.target.files[0]); };
+  const off=$('#rosterOff'); if(off) off.onclick=()=>send('student_id,name\n');
+}
+
+/* ---------- host: question quality ---------- */
+function openQuality(){
+  const items=state.ov.item_analysis.slice().sort((a,b)=>(b.flags.length-a.flags.length)||(a.percent-b.percent));
+  drawer('Question quality', dhead('','Question quality','How each question performed in this session. Flags point to questions worth a second look before they are used again.')+`
+    <p class="muted small nomargin">"Separates" compares the strongest and weakest quarter of students: a healthy question is answered correctly more often by strong students (above +0.2). It needs at least 6 submitted students.</p>
+    <ol class="qlist bank">${items.map(q=>{ const tot=Math.max(1,q.picks.reduce((a,c)=>a+c,0));
+      return `<li><span class="st ${q.flags.length?'bad':'ok'}">${ic(q.flags.length?'flag':'check')}</span><span><strong>${q.percent}% correct</strong> of ${q.shown} · ${esc(q.section)} · ${q.points} pt${q.avg_seconds!=null?` · average ${dur(q.avg_seconds)}`:''}</span><span class="muted">${q.discrimination==null?'':`separates ${q.discrimination>0?'+':''}${q.discrimination}`}</span>
+      <div class="qd"><p>${rich(q.text)}</p><div class="picks">${q.picks.map((n,i)=>`<span class="${i===q.correct_option?'good':''}">${'ABCD'[i]}<span class="mini"><i style="width:${n/tot*100}%"></i></span>${n}</span>`).join('')}</div>${q.flags.map(f=>`<span class="chip flagc">${ic('flag')} ${esc(f)}</span>`).join('')}</div></li>`; }).join('')}</ol>`,'wide');
+}
+
+/* ---------- host: past sessions ---------- */
+async function openHistory(){
+  let d; try{ d=await api('GET','/api/host/history'); }catch(x){ return hostError(x); }
+  const ss=d.sessions, secs=[...new Set(ss.flatMap(x=>x.sections.map(y=>y.section)))];
+  const wrap=drawer('Past sessions', dhead('','Past sessions','Compare cohorts over time. Every session stays saved on the Pi.')+`
+    <div><h3 class="h3 mb12">Average score by session</h3><div class="sbars">${ss.map((x,i)=>`<div class="sbar"><span>${esc(x.name)}</span><div class="tr"><i style="--i:${i};width:${x.stats.average||0}%"></i></div><b>${pct(x.stats.average)}</b></div>`).join('')}</div></div>
+    <div class="tablewrap flat"><table class="small"><thead><tr><th>Session</th><th>Date</th><th>Students</th><th>Average</th><th>Median</th><th>Pass rate</th><th></th></tr></thead><tbody>${ss.map(x=>`<tr><td>${esc(x.name)}</td><td>${new Date(x.created_at*1000).toLocaleDateString()}</td><td>${x.stats.submitted}</td><td><b>${pct(x.stats.average)}</b></td><td>${pct(x.stats.median)}</td><td>${pct(x.stats.pass_rate)}</td><td class="right">${x.stats.students?`<button class="linkbtn" data-exp="${x.id}">${ic('download')} ZIP</button><button class="linkbtn" data-xls="${x.id}">${ic('chart')} Excel</button><button class="linkbtn" data-prt="${x.id}">${ic('print')} Print</button>`:''}</td></tr>`).join('')}</tbody></table></div>
+    ${secs.length?`<div><h3 class="h3 mb12">Section averages by session</h3><div class="tablewrap flat"><table class="small"><thead><tr><th>Section</th>${ss.map(x=>`<th>${esc(x.name)}</th>`).join('')}</tr></thead><tbody>${secs.map(sec=>`<tr><td>${esc(sec)}</td>${ss.map(x=>{const v=x.sections.find(y=>y.section===sec);return `<td>${v?pct(v.percent):'—'}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`:''}`,'wide');
+  wrap.addEventListener('click',async e=>{
+    const ex=e.target.closest('[data-exp]'); if(ex) return exportAll(+ex.dataset.exp);
+    const xl=e.target.closest('[data-xls]'); if(xl) return exportAll(+xl.dataset.xls,true);
+    const pr=e.target.closest('[data-prt]'); if(pr){ try{ printDoc(sessionReport(await api('GET','/api/host/session-overview?id='+pr.dataset.prt))); }catch(x){ hostError(x); } } });
 }
 
 /* ---------- host: exam settings ---------- */
@@ -537,6 +765,11 @@ function openSettings(){
       <label class="field">Pass mark (%)<input id="sPass" type="number" min="0" max="100" value="${ses.pass_mark}" ${dis}></label>
       <label class="field wide">Look (theme)<select id="sTheme">${THEMES.map(t=>`<option value="${t.id}" ${t.id===ses.theme?'selected':''}>${t.name}</option>`).join('')}</select></label>
     </div>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="sSame" ${ses.same_set?'checked':''} ${dis}><span><strong>Every student gets the same questions.</strong> One random pick per section and point level is made when the exam opens. Turn this off to give each student their own random pick.</span></label>
+      <label class="check"><input type="checkbox" id="sOrder" ${ses.shuffle_order?'checked':''} ${dis}><span><strong>Question order differs per student.</strong> Questions stay grouped by section; the order inside each section is shuffled for each student.</span></label>
+      <label class="check"><input type="checkbox" id="sShuffle" ${ses.shuffle?'checked':''} ${dis}><span><strong>Shuffle the A to D options per student.</strong> Turn this off if any question says "all of the above" or refers to an option by its letter.</span></label>
+    </div>
     <div><h3 class="h3">Questions per section</h3><p class="muted helptext">Choose how many 1, 2 and 4 point questions each section has. When the bank holds more than you ask for, every student gets a different random pick.</p>
     ${bp.length?`<div class="tablewrap flat"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Share of exam</th></tr></thead><tbody>${bp.map(row).join('')}</tbody></table></div>
     <div class="tiers mt12" id="setTotals"></div>`:`<p class="muted">Upload a question bank first.</p>`}</div>
@@ -547,6 +780,20 @@ function openSettings(){
       <div class="fields three">${[30,50,20].map((v,k)=>`<label class="field">${[1,2,4][k]}-point (%)<input type="number" min="0" max="100" value="${v}" data-pm="${k}"></label>`).join('')}</div>
       <button type="button" class="btn ghost" id="pApply">${ic('bolt')} Fill in the table</button><p class="formerr" id="pMsg" role="status" hidden></p></details>`:''}
     <div class="btnrow"><button class="btn" id="saveSet">${ic('check')} Save settings</button>${bp.length&&draft?`<button class="btn ghost" id="useAll">Use every question in the bank</button>`:''}</div>
+    <details class="pctbox"><summary>${ic('one')} Instructions shown before the exam starts</summary>
+      <p class="muted helptext">One instruction per line. Students must tick a box to confirm they have read them before the clock starts.</p>
+      <label class="field wide"><textarea id="sInstr" rows="8" maxlength="4000" aria-label="Instructions" ${dis}>${esc(ses.instructions)}</textarea></label></details>
+    <details class="pctbox"><summary>${ic('book')} Formula sheet</summary>
+      <p class="muted helptext">Students open this from a Formulas button during the exam. Type formulas between dollar signs, for example <code>$P = VI$</code>, and/or add a picture of your sheet.</p>
+      <label class="field wide"><textarea id="sFormula" rows="7" maxlength="20000" aria-label="Formula sheet text" ${dis}>${esc(ses.formula_text)}</textarea></label>
+      <div class="formulas" id="sFormulaPrev"></div>
+      ${ses.formula_image?figure(ses.formula_image):''}
+      ${draft?`<div class="btnrow"><label class="btn ghost filebtn">${ic('upload')} ${ses.formula_image?'Replace the picture':'Add a picture'}<input type="file" id="sFormulaImg" accept="image/png,image/jpeg,image/gif,image/webp"></label>${ses.formula_image?`<button type="button" class="btn ghost" id="sFormulaDel">${ic('trash')} Remove the picture</button>`:''}</div>`:''}</details>
+    <details class="pctbox" ${ses.status==='closed'?'open':''}><summary>${ic('chart')} After the exam: results and practice</summary>
+      <div class="fields"><label class="field wide">What students can see with their result code<select id="sRelease" ${ses.status==='closed'?'':'disabled'}>
+        <option value="none" ${ses.release==='none'?'selected':''}>Nothing yet</option><option value="summary" ${ses.release==='summary'?'selected':''}>Their report: scores, strong and weak areas, pacing (no questions shown)</option><option value="review" ${ses.release==='review'?'selected':''}>Their report plus every question, the correct answers and explanations</option></select></label></div>
+      <p class="muted helptext">${ses.status==='closed'?'Students go to the results page with their ID and the code shown when they submitted. You can find any student\'s code in their attempt.':'This unlocks when the exam is closed.'} Choose the second option only if you do not plan to reuse these questions.</p>
+      <label class="check"><input type="checkbox" id="sPractice" ${ses.practice_open?'checked':''}><span><strong>Open practice mode.</strong> Students can work through the ${state.ov.bank.practice_questions} practice questions with answers and explanations. It pauses by itself while an exam is running.</span></label></details>
     <details class="pctbox"><summary>${ic('shield')} Change the host password</summary>
       <div class="fields"><label class="field wide">Current password<input id="pwOld" type="password" autocomplete="current-password"></label><label class="field wide">New password (at least 10 characters)<input id="pwNew" type="password" autocomplete="new-password"></label></div>
       <button type="button" class="btn ghost" id="pwSave">Change password</button></details>`);
@@ -556,6 +803,10 @@ function openSettings(){
     bp.forEach((_,s)=>$(`[data-share="${s}"]`,wrap).innerHTML=`<span class="mini"><i style="width:${tot?pts[s]/tot*100:0}%"></i></span>${tot?Math.round(pts[s]/tot*100):0}% <span class="muted">of points</span>`);
     $('#setTotals').innerHTML=`<div>Questions<b>${nq}</b>per student</div><div>Total points<b>${tot}</b>per student</div><div>In the bank<b>${state.ov.bank.questions}</b>questions</div>`;};
   wrap.addEventListener('input',paint); paint();
+  const fprev=()=>{ $('#sFormulaPrev').innerHTML=rich($('#sFormula').value); }; $('#sFormula').addEventListener('input',fprev); fprev();
+  const fimg=async body=>{ try{ await api('POST','/api/host/formula-image',undefined,body); await loadDash(false); openSettings(); toast(`${ic('check')} Formula sheet picture updated.`); }catch(x){ hostError(x); } };
+  const fi=$('#sFormulaImg'); if(fi) fi.onchange=e=>{ const f=e.target.files[0]; if(!f) return; if(f.size>3*1024*1024) return toast('The picture is larger than 3 MB.'); fimg(f); };
+  const fd=$('#sFormulaDel'); if(fd) fd.onclick=()=>fimg(new Blob([]));
   const ua=$('#useAll'); if(ua) ua.onclick=()=>{bp.forEach((_,s)=>[0,1,2].forEach(k=>{inp(s,k).value=inp(s,k).max;}));paint();};
   const pa=$('#pApply'); if(pa) pa.onclick=()=>{
     const N=Math.max(1,Math.floor(+$('#pN').value||0)), ws=bp.map((_,s)=>Math.max(0,+$(`[data-ps="${s}"]`,wrap).value||0)), mix=[0,1,2].map(k=>Math.max(0,+$(`[data-pm="${k}"]`,wrap).value||0));
@@ -569,8 +820,10 @@ function openSettings(){
     say(short?`Filled in ${total} questions. The bank is ${short} short of what the percentages ask for; add questions or adjust the numbers.`:`Filled in ${total} questions. Check the table, then save.`);
   };
   $('#saveSet').onclick=async()=>{
-    const data={theme:$('#sTheme').value};
+    const data={theme:$('#sTheme').value, practice_open:$('#sPractice').checked};
+    if(ses.status==='closed'&&$('#sRelease').value!==ses.release) data.release=$('#sRelease').value;
     if(draft){ data.name=$('#sName').value.trim(); data.duration_min=Math.floor(+$('#sDur').value); data.pass_mark=Math.floor(+$('#sPass').value);
+      Object.assign(data,{same_set:$('#sSame').checked, shuffle_order:$('#sOrder').checked, shuffle:$('#sShuffle').checked, instructions:$('#sInstr').value, formula_text:$('#sFormula').value});
       if(bp.length) data.blueprint=bp.map((b,s)=>({section:b.section,counts:read()[s]})); }
     try{ await api('POST','/api/host/settings',data); closeDrawer(); await loadDash(true); toast(`${ic('check')} Settings saved.`); }catch(x){ hostError(x); }
   };
@@ -580,5 +833,131 @@ function openSettings(){
   };
 }
 
+/* ---------- student: results (released by the host) ---------- */
+async function pageTheme(){ try{ state.info = await api('GET','/api/info'); applyTheme(state.info.theme); }catch(_){ applyTheme('A'); } }
+async function resultsBoot(){
+  document.title = 'My results · EE Mock Exit Exam'; await pageTheme();
+  try{ return renderResults(await api('GET','/api/results')); }catch(_){}
+  app.innerHTML = `<section class="view login"><form class="card" id="resForm" novalidate>
+    <div class="badge-ic">${ic('chart')}</div><h1>See my results</h1>
+    <label for="rid">Student ID<input id="rid" inputmode="numeric" autocomplete="off" maxlength="12"></label>
+    <label for="rcode">Result code<input id="rcode" autocomplete="off" maxlength="12" placeholder="shown when you submitted" class="upper"></label>
+    <p class="formerr" id="resErr" role="alert" hidden></p>
+    <button class="btn" type="submit">Show my results ${ic('arrow','arrow')}</button>
+    <span class="muted small">Lost your code? The department can look it up for you.</span>
+    <div class="linkrow"><a class="linkbtn" href="/">${ic('arrow')} Back to the exam sign-in</a></div></form></section>`;
+  $('#rid').focus();
+  $('#resForm').addEventListener('submit', async e => { e.preventDefault();
+    try{ renderResults(await api('POST','/api/results/login',{student_id:$('#rid').value.trim(), code:$('#rcode').value.trim()})); }
+    catch(x){ const er=$('#resErr'); er.textContent=x.message; er.hidden=false; shake($('#resForm')); } });
+}
+function renderResults(d){
+  const r = d.report, C = 2*Math.PI*49, who = `${d.name ? esc(d.name) + ' · ' : ''}${esc(d.student_id)}`;
+  const bars = (rows, key, cohort) => `<div class="sbars">${rows.map((x,i) => { const c = cohort && cohort.find(y => y.section === x.section); return `<div class="sbar"><span>${esc(x[key])}</span><div class="tr"><i style="--i:${i}" data-w="${x.percent}"></i></div><b>${x.percent}%</b>${c && c.percent != null ? `<small class="muted">class ${c.percent}%</small>` : ''}</div>`; }).join('')}</div>`;
+  const top = `<div class="dash-top"><h1>My results</h1><span class="muted">${who}</span><span class="sp"></span>${r?`<button class="btn ghost" id="printBtn">${ic('print')} Print or save as PDF</button>`:''}<a class="btn ghost plainlink" href="/practice">${ic('bolt')} Practice</a><button class="btn ghost" id="resOut">${ic('x')} Sign out</button></div>`;
+  let body = `<div class="card panel"><h2>${ic('clock')} Nothing to show yet</h2><p class="muted">Your results have not been released. Check again after the department announces them.</p></div>`;
+  if(r){
+    const ans = r.items.filter(i => i.seconds != null), pace = r.duration_seconds / r.questions, avg = ans.length ? ans.reduce((a,i) => a + i.seconds, 0) / ans.length : 0;
+    const slow = ans.filter(i => i.seconds > 2 * pace).length, slowWrong = ans.filter(i => i.seconds > 2 * pace && !i.is_correct).length;
+    const fast = ans.filter(i => i.seconds < pace / 4 && !i.is_correct).length;
+    const slowest = ans.slice().sort((a,b) => b.seconds - a.seconds).slice(0,5);
+    const tips = [];
+    if(r.unanswered) tips.push(`You ran out of time with ${r.unanswered} question${r.unanswered>1?'s':''} unanswered. Those score zero, so pace matters as much as accuracy.`);
+    if(slow) tips.push(`You spent more than twice the target time on ${slow} question${slow>1?'s':''}${slowWrong?`, and ${slowWrong} of them still came out wrong`:''}. In the exam, make your best choice and move on when a question drags.`);
+    if(fast >= 3) tips.push(`${fast} wrong answers took you under ${Math.max(5,Math.round(pace/4))} seconds each. Slow down enough to read every option.`);
+    if(!tips.length) tips.push('Your pacing was steady: no question took more than twice the target time.');
+    const weakest = r.sections.slice().sort((a,b) => a.percent - b.percent)[0];
+    body = `<div class="kpis">
+      <div class="card kpi hero"><div class="kic">${ic('target')}</div><div><div class="l">Score</div><div class="v">${r.percent}%</div><div class="s">${r.points} of ${r.total_points} points</div></div></div>
+      <div class="card kpi"><div class="kic">${ic('trophy')}</div><div><div class="l">Result</div><div class="v">${r.passed?'Passed':'Not yet'}</div><div class="s">Pass mark ${r.pass_mark}%</div></div></div>
+      <div class="card kpi"><div class="kic">${ic('users')}</div><div><div class="l">Class average</div><div class="v">${pct(r.cohort.average)}</div><div class="s">${r.cohort.students} students</div></div></div>
+      <div class="card kpi"><div class="kic">${ic('check')}</div><div><div class="l">Right / wrong / blank</div><div class="v">${r.correct} / ${r.incorrect} / ${r.unanswered}</div><div class="s">of ${r.questions} questions</div></div></div>
+      <div class="card kpi"><div class="kic">${ic('clock')}</div><div><div class="l">Time used</div><div class="v">${dur(r.seconds_used)}</div><div class="s">of ${dur(r.duration_seconds)}</div></div></div></div>
+    <div class="charts">
+      <div class="card panel"><h2>${ic('bolt')} By section</h2>${bars(r.sections,'section',r.cohort.sections)}
+        <p class="muted small">Strongest: <strong>${esc(r.strongest)}</strong>. Study first: <strong>${esc(r.weakest)}</strong>${weakest?` (${weakest.percent}%)`:''}.</p></div>
+      <div class="card panel"><h2>${ic('chart')} By question weight</h2><div class="tiers">${r.levels.map(l => `<div>${l.points}-point<b>${pct(l.percent)}</b>${l.correct} of ${l.count} correct</div>`).join('')}</div>
+        ${r.outcomes.length?`<h2 class="mt12">${ic('target')} By learning outcome</h2>${bars(r.outcomes,'outcome')}`:''}</div>
+      <div class="card panel"><h2>${ic('clock')} Pacing</h2>
+        <div class="tiers"><div>Target<b>${dur(Math.round(pace))}</b>per question</div><div>Your average<b>${dur(Math.round(avg))}</b>per question</div><div>Over 2× target<b>${slow}</b>questions</div></div>
+        <ul class="tips">${tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+        ${slowest.length?`<table class="small"><thead><tr><th>Slowest questions</th><th>You</th><th>Class</th><th></th></tr></thead><tbody>${slowest.map(i => `<tr><td>Q${i.n} · ${esc(i.section)} · ${i.points} pt</td><td>${dur(Math.round(i.seconds))}</td><td>${i.cohort_seconds==null?'—':dur(i.cohort_seconds)}</td><td>${i.is_correct?'<span class="chip ok">Right</span>':'<span class="chip bad">Wrong</span>'}</td></tr>`).join('')}</tbody></table>`:''}</div>
+    </div>
+    <div class="card panel"><h2>${ic('one')} Question by question${r.review?'':' <small>the questions themselves are not shown</small>'}</h2>
+      ${r.review?`<ol class="qlist">${r.items.map(q => `<li><span class="st ${q.is_correct?'ok':q.answered?'bad':'none'}">${ic(q.is_correct?'check':q.answered?'x':'clock')}</span><span><strong>Q${q.n}</strong> · ${esc(q.section)} · ${q.points} pt</span><span class="muted">${q.seconds==null?'':dur(Math.round(q.seconds))}</span>
+        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.answered?`<span class="${q.is_correct?'good':'wrong'}">You chose ${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}</span>`}${q.explanation?`<span class="explain">${rich(q.explanation)}</span>`:''}</div></li>`).join('')}</ol>`
+      :`<div class="qdots">${r.items.map(q => `<span class="${q.is_correct?'ok':q.answered?'bad':'none'}" title="Q${q.n}, ${esc(q.section)}, ${q.points} pt">${q.n}</span>`).join('')}</div><p class="muted small">Green is right, red is wrong, grey is unanswered.</p>`}</div>`;
+  }
+  const hist = d.history.length > 1 ? `<div class="card panel"><h2>${ic('chart')} My progress across mock exams</h2><div class="sbars">${d.history.map((h,i) => `<div class="sbar"><span>${esc(h.session)}</span><div class="tr"><i style="--i:${i}" data-w="${h.percent}"></i></div><b>${h.percent}%</b></div>`).join('')}</div>
+      <p class="muted small">${(() => { const a = d.history[d.history.length-2].percent, b = d.history[d.history.length-1].percent, x = Math.round((b-a)*10)/10; return x > 0 ? `Up ${x} points since the previous mock.` : x < 0 ? `Down ${-x} points since the previous mock.` : 'Level with the previous mock.'; })()}</p></div>` : '';
+  const prac = d.practice.length ? `<div class="card panel"><h2>${ic('bolt')} My practice so far</h2>${bars(d.practice.map(x => ({...x, section:`${x.section} (${x.answered} answered)`})),'section')}</div>` : '';
+  app.innerHTML = `<section class="view dash">${top}${r?`<p class="muted sessline">${esc(r.session)} · ${new Date(r.date*1000).toLocaleDateString()}</p>`:''}${body}${hist}${prac}</section>`;
+  requestAnimationFrame(() => requestAnimationFrame(() => $$('.sbar i').forEach(e => e.style.width = e.dataset.w + '%')));
+  $('#resOut').onclick = async () => { try{ await api('POST','/api/results/leave',{}); }catch(_){} resultsBoot(); };
+  const pb = $('#printBtn'); if(pb) pb.onclick = () => window.print();
+}
+
+/* ---------- student: practice (separate practice questions, with the answer and explanation after each one) ---------- */
+const prac = {sid:'', qs:[], i:0, right:0, log:[]};
+async function practiceBoot(){
+  document.title = 'Practice · EE Mock Exit Exam'; await pageTheme();
+  app.innerHTML = `<section class="view login"><form class="card" id="pForm" novalidate>
+    <div class="badge-ic">${ic('bolt')}</div><h1>Practice</h1>
+    <p class="muted nomargin">Untimed questions with the answer and an explanation after each one. Nothing here counts toward the exam.</p>
+    <label for="pid">Student ID<input id="pid" inputmode="numeric" autocomplete="off" maxlength="12" value="${esc(prac.sid)}"></label>
+    <p class="formerr" id="pErr" role="alert" hidden></p>
+    <button class="btn" type="submit">Continue ${ic('arrow','arrow')}</button>
+    <div class="linkrow"><a class="linkbtn" href="/">${ic('arrow')} Back to the exam sign-in</a></div></form></section>`;
+  $('#pid').focus();
+  $('#pForm').addEventListener('submit', async e => { e.preventDefault();
+    try{ const info = await api('POST','/api/practice/info',{student_id:$('#pid').value.trim()}); prac.sid = info.student_id; practiceMenu(info); }
+    catch(x){ const er=$('#pErr'); er.textContent=x.message; er.hidden=false; shake($('#pForm')); } });
+}
+function practiceMenu(info){
+  const done = s => info.summary.find(x => x.section === s), total = info.sections.reduce((a,s) => a + s.count, 0);
+  const tile = (name, count, sec) => { const d = sec != null && done(sec); return `<button class="card drill" data-sec="${sec==null?'':esc(sec)}" data-all="${sec==null?1:''}"><strong>${esc(name)}</strong><span class="muted small">${count} questions available</span>${d?`<span class="mini"><i style="width:${d.percent}%"></i></span><span class="small">${d.percent}% right of ${d.answered} answered</span>`:`<span class="small muted">${sec==null?'A mix from every section':'Not tried yet'}</span>`}</button>`; };
+  app.innerHTML = `<section class="view dash"><div class="dash-top"><h1>Practice</h1><span class="muted">Student ${esc(prac.sid)}</span><span class="sp"></span>
+      <label class="field inline">Questions per round<select id="pCount"><option>5</option><option selected>10</option><option>20</option></select></label><a class="btn ghost plainlink" href="/">${ic('x')} Leave</a></div>
+    <p class="muted nomargin">Pick a section to drill, or mix them all. Start with the section where your score is lowest.</p>
+    <div class="drills">${tile('All sections', total, null)}${info.sections.map(s => tile(s.section, s.count, s.section)).join('')}</div></section>`;
+  $('.drills').addEventListener('click', async e => { const b = e.target.closest('.drill'); if(!b) return;
+    try{ const d = await api('POST','/api/practice/start',{student_id:prac.sid, section:b.dataset.all?null:b.dataset.sec, count:+$('#pCount').value}); Object.assign(prac,{qs:d.questions,i:0,right:0,log:[]}); practiceQuestion(); }
+    catch(x){ toast(esc(x.message)); } });
+}
+function practiceQuestion(){
+  const q = prac.qs[prac.i];
+  app.innerHTML = `<section class="view practice"><div class="strip"><span><span class="lbl">Practice</span> · <strong>${esc(q.section)}</strong></span><div class="progress"><i style="width:${prac.i/prac.qs.length*100}%"></i></div><span>Question <strong>${prac.i+1}</strong> of ${prac.qs.length}</span><span>${prac.right} right so far</span></div>
+    <div class="qwrap solo"><article class="card qcard in" id="pcard"><div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span></div>
+      <h1 class="qtext">${rich(q.text)}</h1>${figure(q.image)}
+      <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i) => `<label class="opt" style="--i:${i}"><input type="radio" name="pans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+      <div id="pFeedback" aria-live="polite"></div>
+      <div class="qfoot"><span class="note">${ic('bolt')} Practice only. Nothing here is recorded against the exam.</span><button class="btn" id="pCheck" disabled>Check answer</button></div></article></div></section>`;
+  let checked = false;
+  $('#pcard').addEventListener('change', e => { if(checked || e.target.name !== 'pans') return; $$('#pcard .opt').forEach((o,k) => o.classList.toggle('sel', k === +e.target.value)); $('#pCheck').disabled = false; });
+  $('#pCheck').onclick = async () => {
+    if(checked){ prac.i++; return prac.i < prac.qs.length ? practiceQuestion() : practiceDone(); }
+    const sel = $('#pcard .opt.sel input'); if(!sel) return;
+    try{
+      const r = await api('POST','/api/practice/check',{student_id:prac.sid, id:q.id, choice:+sel.value});
+      checked = true; if(r.is_correct) prac.right++; prac.log.push({section:q.section, ok:r.is_correct});
+      $$('#pcard .opt').forEach((o,k) => { o.classList.remove('sel'); o.classList.toggle('right', k === r.correct); o.classList.toggle('wrongpick', k === +sel.value && !r.is_correct); $('input',o).disabled = true; });
+      $('#pFeedback').innerHTML = `<div class="feedback ${r.is_correct?'ok':'bad'}"><strong>${ic(r.is_correct?'check':'x')} ${r.is_correct?'Correct.':`Not quite. The answer is ${'ABCD'[r.correct]}.`}</strong>${r.explanation?`<p>${rich(r.explanation)}</p>`:''}</div>`;
+      $('#pCheck').textContent = prac.i === prac.qs.length - 1 ? 'See my summary' : 'Next question'; $('#pCheck').focus();
+    }catch(x){ toast(esc(x.message)); }
+  };
+}
+async function practiceDone(){
+  const secs = [...new Set(prac.log.map(l => l.section))].map(s => { const m = prac.log.filter(l => l.section === s), c = m.filter(l => l.ok).length; return {section:s, percent:Math.round(c/m.length*100), n:m.length, c}; });
+  const p = Math.round(prac.right/prac.qs.length*100);
+  app.innerHTML = `<section class="view done"><svg class="bigcheck" viewBox="0 0 120 120" role="img" aria-label="Round finished"><circle cx="60" cy="60" r="54"/><path d="M36 62l16 16 32-34"/></svg>
+    <h1>${prac.right} of ${prac.qs.length} correct (${p}%)</h1>
+    <div class="card panel roundsum"><div class="sbars">${secs.map((x,i) => `<div class="sbar"><span>${esc(x.section)}</span><div class="tr"><i style="--i:${i};width:${x.percent}%"></i></div><b>${x.c}/${x.n}</b></div>`).join('')}</div></div>
+    <div class="btnrow"><button class="btn" id="pAgain">${ic('bolt')} Practise more</button><a class="btn ghost plainlink" href="/">Finish</a></div></section>`;
+  $('#pAgain').onclick = async () => { try{ practiceMenu(await api('POST','/api/practice/info',{student_id:prac.sid})); }catch(x){ practiceBoot(); } };
+}
+
 /* ---------- start ---------- */
-if(HOST){ document.title='Host · EE Mock Exit Exam'; hostBoot(); } else studentBoot();
+if(HOST){ document.title='Host · EE Mock Exit Exam'; hostBoot(); }
+else if(PAGE === 'results') resultsBoot();
+else if(PAGE === 'practice') practiceBoot();
+else studentBoot();

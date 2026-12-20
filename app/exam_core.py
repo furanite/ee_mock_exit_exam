@@ -1045,6 +1045,17 @@ class Exam:
             sess = self._session_by_id(session_id)
             return self._overview(sess, self._all_details(sess))
 
+    def excel(self, session_id=None):
+        """The results workbook on its own. Returns (bytes, file name)."""
+        import report_xlsx
+        with self._tx():
+            sess = self._session_by_id(session_id)
+            details = self._all_details(sess)
+            ov = self._overview(sess, details)
+            self.audit("host", "excel_exported", sess["name"])
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", sess["name"]).strip("-")[:40] or "session"
+        return report_xlsx.build(ov, details), "%s_%s.xlsx" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+
     # ---------- export ----------
     def export(self, session_id=None):
         """Write every metric and attempt into a new folder, zip the folder, and return (zip_path, zip_name)."""
@@ -1091,6 +1102,13 @@ class Exam:
                     "ABCD"[i["correct"]], i["options"][i["correct"]], "yes" if i["is_correct"] else "no", i["awarded"], "" if i["seconds"] is None else i["seconds"]] for i in d["items"]])
         with open(os.path.join(folder, "summary.json"), "w", encoding="utf-8") as fh:
             json.dump({k: ov[k] for k in ("session", "bank", "stats", "sections", "levels", "outcomes")}, fh, indent=2)
+        try:    # the Excel workbook with charts; the plain files above are still exported if this ever fails
+            import report_xlsx
+            with open(os.path.join(folder, "results.xlsx"), "wb") as fh:
+                fh.write(report_xlsx.build(ov, details))
+        except Exception as exc:
+            with self._tx():
+                self.audit("host", "excel_failed", repr(exc))
         zip_path = folder + ".zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, _, files in os.walk(folder):

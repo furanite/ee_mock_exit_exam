@@ -430,6 +430,15 @@ class Handler(BaseHTTPRequestHandler):
         self.app.exam.set_password(data.get("new"))
         self._json(200, {"ok": True}, extra=[self._set_cookie("hx", "", 0)])
 
+    def _post_host_excel(self):
+        self._require_host(True)
+        session_id = self._json_body().get("session") if int(self.headers.get("Content-Length") or 0) else None
+        if session_id is not None and (not isinstance(session_id, int) or isinstance(session_id, bool)):
+            raise ExamError("Session not found.", 404)
+        data, name = self.app.exam.excel(session_id)
+        self._send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   extra=[("Content-Disposition", 'attachment; filename="%s"' % name), ("X-Export-Name", name)])
+
     def _post_host_export(self):
         self._require_host(True)
         session_id = self._json_body().get("session") if int(self.headers.get("Content-Length") or 0) else None

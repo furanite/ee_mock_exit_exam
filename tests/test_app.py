@@ -408,7 +408,7 @@ class Records(Base):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "exports", name)))
         zf = zipfile.ZipFile(io.BytesIO(payload))
         names = sorted(n.split("/", 1)[1] for n in zf.namelist())
-        self.assertEqual(names, ["attempts/202100417.csv", "attempts/202100418.csv", "outcomes.csv", "questions.csv", "sections.csv", "students.csv", "summary.csv", "summary.json"])
+        self.assertEqual(names, ["attempts/202100417.csv", "attempts/202100418.csv", "outcomes.csv", "questions.csv", "results.xlsx", "sections.csv", "students.csv", "summary.csv", "summary.json"])
         on_disk = sorted(os.path.relpath(os.path.join(r, f), folder).replace(os.sep, "/") for r, _, fs in os.walk(folder) for f in fs)
         self.assertEqual(on_disk, names)
         rows = list(csv.DictReader(io.StringIO(zf.read(name[:-4] + "/students.csv").decode("utf-8-sig"))))
@@ -418,6 +418,40 @@ class Records(Base):
         attempt = list(csv.DictReader(io.StringIO(zf.read(name[:-4] + "/attempts/202100417.csv").decode("utf-8-sig"))))
         self.assertEqual(len(attempt), 6)
         self.assertTrue(all(r["is_correct"] == "yes" for r in attempt))
+
+    def test_excel_report_has_every_sheet_and_charts(self):
+        h = self.open_exam(counts=(1, 1, 0))
+        for sid, choice in (("202100417", 1), ("202100418", 0), ("202100419", 1)):
+            c, _ = self.student(sid)
+            for n in range(1, 7):
+                c.post("/api/student/answer", {"n": n, "choice": choice})
+        status, _, payload, headers = h.post("/api/host/excel")
+        self.assertEqual(status, 200)
+        self.assertIn("spreadsheetml", headers["Content-Type"])
+        zf = zipfile.ZipFile(io.BytesIO(payload))
+        self.assertIsNone(zf.testzip())
+        names = zf.namelist()
+        book = zf.read("xl/workbook.xml").decode()
+        for sheet in ("Dashboard", "Students", "Sections", "Questions", "Answers", "Invigilation"):
+            self.assertIn('name="%s"' % sheet, book)
+        self.assertGreaterEqual(len([n for n in names if n.startswith("xl/charts/chart")]), 7)
+        self.assertTrue(any(n.startswith("xl/media/") for n in names))
+        self.assertIn("202100417", zf.read("xl/sharedStrings.xml").decode())
+        # no formulas anywhere: a question or a name can never run as one
+        for n in names:
+            if n.startswith("xl/worksheets/sheet"):
+                self.assertNotIn("<f>", zf.read(n).decode())
+
+    def test_excel_report_needs_the_host(self):
+        self.open_exam(counts=(1, 1, 0))
+        status, _, _, _ = Client(self.port).post("/api/host/excel")
+        self.assertIn(status, (401, 403))
+
+    def test_excel_report_works_with_no_students(self):
+        h = self.open_exam(counts=(1, 1, 0))
+        status, _, payload, _ = h.post("/api/host/excel")
+        self.assertEqual(status, 200)
+        self.assertIsNone(zipfile.ZipFile(io.BytesIO(payload)).testzip())
 
     def test_export_cells_cannot_become_spreadsheet_formulas(self):
         self.assertEqual(exam_core._csv_safe("=1+1"), "'=1+1")
