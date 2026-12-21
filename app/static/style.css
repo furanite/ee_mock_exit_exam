@@ -436,6 +436,10 @@ body[data-zoom="1"] .qcard{zoom:1.12}body[data-zoom="2"] .qcard{zoom:1.25}body[d
 .qlist .explain,.explain{background:var(--surface);border-left:3px solid var(--accent);padding:6px 10px;border-radius:4px;font-size:13px;margin:4px 0 0}
 .picks{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
 .picks>span{display:inline-flex;gap:6px;align-items:center}
+.picks .mini{display:inline-block;width:64px;height:7px;border-radius:4px;background:var(--line);overflow:hidden}
+.picks .mini i{display:block;height:100%;border-radius:4px;background:var(--muted)}
+.picks .good .mini i{background:var(--ok)}
+.picks .good{font-weight:700;color:var(--ok)}
 .field textarea{padding:10px 12px;border:1.5px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);color:var(--text);font:500 15px/1.5 var(--font);width:100%;resize:vertical}
 .field textarea:focus{border-color:var(--accent);outline:none}
 .field.inline{flex-direction:row;align-items:center;gap:8px}.field.inline select{width:auto}
@@ -468,6 +472,10 @@ body[data-zoom="1"] .qcard{zoom:1.12}body[data-zoom="2"] .qcard{zoom:1.25}body[d
 .feedback p{margin:6px 0 0;color:var(--text)}
 .roundsum{width:min(520px,100%)}
 #printArea{display:none}
+.qm-tools{display:flex;flex-wrap:wrap;gap:12px}
+.qm-tools label{flex:1 1 150px;min-width:0;font-size:13px;font-weight:600;display:flex;flex-direction:column;gap:5px}
+.qm-tools select{width:100%;font:inherit;padding:10px 12px;border:1.5px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);color:var(--text)}
+
 /* ---------- always in reach on a PC ----------
    Whatever the screen height or the length of a question, the timer, the Next button and the calculator stay
    on screen while the student scrolls. */

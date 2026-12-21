@@ -729,12 +729,22 @@ function openRoster(){
 
 /* ---------- host: question quality ---------- */
 function openQuality(){
-  const items=state.ov.item_analysis.slice().sort((a,b)=>(b.flags.length-a.flags.length)||(a.percent-b.percent));
-  drawer('Question quality', dhead('','Question quality','How each question performed in this session. Flags point to questions worth a second look before they are used again.')+`
+  const all=state.ov.item_analysis, secs=[...new Set(all.map(q=>q.section))], pts=[...new Set(all.map(q=>q.points))].sort((a,b)=>a-b);
+  const row=q=>{ const tot=Math.max(1,q.picks.reduce((a,c)=>a+c,0)); return `<li><span class="st ${q.flags.length?'bad':'ok'}">${ic(q.flags.length?'flag':'check')}</span><span><strong>${q.percent}% correct</strong> of ${q.shown} · ${esc(q.section)} · ${q.points} pt${q.avg_seconds!=null?` · average ${dur(q.avg_seconds)}`:''}</span><span class="muted">${q.discrimination==null?'':`separates ${q.discrimination>0?'+':''}${q.discrimination}`}</span>
+      <div class="qd"><p>${rich(q.text)}</p><div class="picks">${q.picks.map((n,i)=>`<span class="${i===q.correct_option?'good':''}">${'ABCD'[i]}<span class="mini"><i style="width:${n/tot*100}%"></i></span>${n}</span>`).join('')}</div>${q.flags.map(f=>`<span class="chip flagc">${ic('flag')} ${esc(f)}</span>`).join('')}</div></li>`; };
+  const wrap=drawer('Question quality', dhead('','Question quality','How each question performed in this session. Flags point to questions worth a second look before they are used again.')+`
     <p class="muted small nomargin">"Separates" compares the strongest and weakest quarter of students: a healthy question is answered correctly more often by strong students (above +0.2). It needs at least 6 submitted students.</p>
-    <ol class="qlist bank">${items.map(q=>{ const tot=Math.max(1,q.picks.reduce((a,c)=>a+c,0));
-      return `<li><span class="st ${q.flags.length?'bad':'ok'}">${ic(q.flags.length?'flag':'check')}</span><span><strong>${q.percent}% correct</strong> of ${q.shown} · ${esc(q.section)} · ${q.points} pt${q.avg_seconds!=null?` · average ${dur(q.avg_seconds)}`:''}</span><span class="muted">${q.discrimination==null?'':`separates ${q.discrimination>0?'+':''}${q.discrimination}`}</span>
-      <div class="qd"><p>${rich(q.text)}</p><div class="picks">${q.picks.map((n,i)=>`<span class="${i===q.correct_option?'good':''}">${'ABCD'[i]}<span class="mini"><i style="width:${n/tot*100}%"></i></span>${n}</span>`).join('')}</div>${q.flags.map(f=>`<span class="chip flagc">${ic('flag')} ${esc(f)}</span>`).join('')}</div></li>`; }).join('')}</ol>`,'wide');
+    <div class="qm-tools"><label>Section<select id="qmSec"><option value="">All sections</option>${secs.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+      <label>Points<select id="qmPts"><option value="">All points</option>${pts.map(x=>`<option value="${x}">${x}-point questions</option>`).join('')}</select></label>
+      <label>Order<select id="qmSort"><option value="flag">Flagged first</option><option value="hard">Hardest first</option><option value="easy">Easiest first</option><option value="phi">Points, highest first</option><option value="plo">Points, lowest first</option><option value="slow">Slowest first</option></select></label></div>
+    <div class="muted small" id="qmCount" aria-live="polite"></div>
+    <ol class="qlist bank" id="qmList"></ol>`,'wide');
+  const $w=q=>wrap.querySelector(q);
+  const paint=()=>{ const sec=$w('#qmSec').value, p=$w('#qmPts').value, o=$w('#qmSort').value;
+    const v=all.filter(q=>(!sec||q.section===sec)&&(!p||q.points===+p)).sort((a,b)=>o==='hard'?a.percent-b.percent:o==='easy'?b.percent-a.percent:o==='phi'?(b.points-a.points)||(a.percent-b.percent):o==='plo'?(a.points-b.points)||(a.percent-b.percent):o==='slow'?(b.avg_seconds||0)-(a.avg_seconds||0):(b.flags.length-a.flags.length)||(a.percent-b.percent));
+    $w('#qmCount').textContent=v.length?`Showing ${v.length} of ${all.length} questions`:'';
+    $w('#qmList').innerHTML=v.map(row).join('')||'<li class="muted">No questions match these filters.</li>'; };
+  paint(); ['#qmSec','#qmPts','#qmSort'].forEach(q=>$w(q).onchange=paint);
 }
 
 /* ---------- host: past sessions ---------- */
