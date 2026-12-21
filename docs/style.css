@@ -441,8 +441,9 @@ body[data-theme=E] .side .tbox .timer{font-size:22px;white-space:nowrap}
 .qm-sum b{font:700 22px var(--display)}
 .qm-stats b{font-size:16px;font-variant-numeric:tabular-nums}
 .qm-tools{display:flex;flex-wrap:wrap;gap:12px}
-.qm-tools label{flex:1 1 180px;font-size:13px;font-weight:600;display:flex;flex-direction:column;gap:5px}
-.qm-tools select{font:inherit;padding:10px 12px;border:1.5px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);color:var(--text)}
+.qm-tools label{flex:1 1 150px;min-width:0;font-size:13px;font-weight:600;display:flex;flex-direction:column;gap:5px}
+.qm-count{font-size:13px;margin-top:-6px}
+.qm-tools select{width:100%;font:inherit;padding:10px 12px;border:1.5px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);color:var(--text)}
 .qm-list{display:flex;flex-direction:column;gap:12px}
 .qm{border:1px solid var(--line);border-radius:var(--r-sm);padding:14px 16px;display:flex;flex-direction:column;gap:10px;animation:fadeUp .4s cubic-bezier(.2,.8,.2,1) both}
 .qm.flagged{border-color:var(--bad)}

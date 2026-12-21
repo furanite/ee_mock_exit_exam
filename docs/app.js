@@ -396,14 +396,17 @@ function openQuality(){
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
     <div class="qm-sum"><div><span>Questions</span><b>${qs.length}</b></div><div><span>Average correct</span><b>${avg}%</b></div><div><span>Need a look</span><b>${flagged}</b></div></div>
     <div class="qm-tools"><label>Section<select id="qmSec"><option value="">All sections</option>${[...new Set(qs.map(q=>q.sec))].map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
-      <label>Order<select id="qmSort"><option value="n">Exam order</option><option value="hard">Hardest first</option><option value="easy">Easiest first</option><option value="flag">Flagged first</option></select></label></div>
+      <label>Points<select id="qmPts"><option value="">All points</option>${[...new Set(qs.map(q=>q.p))].sort((a,b)=>a-b).map(x=>`<option value="${x}">${x}-point questions</option>`).join('')}</select></label>
+      <label>Order<select id="qmSort"><option value="n">Exam order</option><option value="hard">Hardest first</option><option value="easy">Easiest first</option><option value="flag">Flagged first</option><option value="phi">Points, highest first</option><option value="plo">Points, lowest first</option><option value="slow">Slowest first</option></select></label></div>
+    <div class="muted qm-count" id="qmCount" aria-live="polite"></div>
     <div class="qm-list" id="qmList"></div>
     <p class="muted qm-note">"Strong vs weak" is the share of the strongest 27% of students who answered correctly minus the share of the weakest 27%. Above 0.20 is healthy. Below 0 means stronger students did worse, so the question or its answer key should be checked.</p></aside>`;
   document.body.appendChild(wrap);
-  const paint=()=>{ const sec=$('#qmSec').value, o=$('#qmSort').value; let v=qs.filter(q=>!sec||q.sec===sec);
-    v=v.slice().sort((a,b)=>o==='hard'?a.pct-b.pct:o==='easy'?b.pct-a.pct:o==='flag'?(b.flags.length-a.flags.length)||a.n-b.n:a.n-b.n);
-    $('#qmList').innerHTML=v.map(card).join('')||'<p class="muted">No questions in this section.</p>'; };
-  paint(); $('#qmSec').onchange=paint; $('#qmSort').onchange=paint;
+  const paint=()=>{ const sec=$('#qmSec').value, pts=$('#qmPts').value, o=$('#qmSort').value; let v=qs.filter(q=>(!sec||q.sec===sec)&&(!pts||q.p===+pts));
+    v=v.slice().sort((a,b)=>o==='hard'?a.pct-b.pct:o==='easy'?b.pct-a.pct:o==='flag'?(b.flags.length-a.flags.length)||a.n-b.n:o==='phi'?(b.p-a.p)||a.n-b.n:o==='plo'?(a.p-b.p)||a.n-b.n:o==='slow'?b.secs-a.secs:a.n-b.n);
+    $('#qmCount').textContent=v.length?`Showing ${v.length} of ${qs.length} questions · ${Math.round(v.reduce((a,q)=>a+q.pct,0)/v.length)}% answered correctly on average`:'';
+    $('#qmList').innerHTML=v.map(card).join('')||'<p class="muted">No questions match these filters.</p>'; };
+  paint(); $('#qmSec').onchange=paint; $('#qmPts').onchange=paint; $('#qmSort').onchange=paint;
   $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
 }
