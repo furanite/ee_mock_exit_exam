@@ -325,6 +325,7 @@ function renderDash(){
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${BANK.length}</span></button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
+    <button class="btn ghost" id="qualityBtn">${ic('target')} Question quality</button>
     <a class="btn ghost" href="monitoring.html" style="text-decoration:none">${ic('users')} Live monitoring <span class="chip pts" style="padding:2px 8px">Mockup</span></a>
     <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
   <div class="kpis">
@@ -343,8 +344,12 @@ function renderDash(){
     <div class="card panel"><h2>${ic('trophy')} Pass rate and question weight</h2>
       <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Pass rate ${s.passPct} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-s.passPct/100)}"/></svg><b>${s.passPct}%</b></div>
       <div class="tiers"><div>1-point<b>74%</b>correct</div><div>2-point<b>61%</b>correct</div><div>4-point<b>47%</b>correct</div></div></div>
-      <span class="muted" style="font-size:13px">Hardest question: Q7, Digital Systems, 4 points.</span></div>
+      <span class="muted" style="font-size:13px">${(h=>h?`Hardest question: Q${h.n}, ${esc(h.sec)}, ${h.p} ${h.p===1?'point':'points'}.`:'')(qStats().slice().sort((a,b)=>a.pct-b.pct)[0])}</span></div>
   </div>
+  <div class="card tablewrap qhard"><div class="qhard-head"><h2>${ic('target')} Questions students found hardest</h2><button class="linkbtn" id="qualityAll">See every question ${ic('arrow')}</button></div>
+    <table><thead><tr><th>Question</th><th>Section</th><th>Points</th><th>Answered correctly</th><th>Most picked</th><th>Average time</th></tr></thead>
+    <tbody>${qStats().slice().sort((a,b)=>a.pct-b.pct).slice(0,5).map((q,i)=>`<tr style="--i:${i}"><td class="qcell"><b>Q${q.n}</b> ${esc(q.t)}</td><td>${esc(q.sec)}</td><td>${q.p}</td>
+      <td><span class="mini"><i style="width:${q.pct}%"></i></span><b>${q.pct}%</b> <span class="muted">of ${q.shown}</span></td><td>${'ABCD'[q.top]}${q.top===q.a?' (correct)':` (correct is ${'ABCD'[q.a]})`}</td><td>${ms(q.secs)}</td></tr>`).join('')}</tbody></table></div>
   <div class="card tablewrap"><table><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
     <tbody>${STUDENTS.map((st,i)=>{const SN=st.secNames||SECTIONS,SP=st.secPct||st.sec,hi=SP.indexOf(Math.max(...SP)),lo=SP.indexOf(Math.min(...SP));
       return `<tr style="--i:${i}"><td class="id">${esc(st.id)}${st.real?' <span class="chip pts" style="padding:2px 8px">You</span>':''}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
@@ -354,8 +359,53 @@ function renderDash(){
   $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
   $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
+  $('#qualityBtn').onclick=openQuality; $('#qualityAll').onclick=openQuality;
   $('table').addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);});
   replayCharts();
+}
+/* ---------- question by question metrics (sample numbers built from the current exam questions) ---------- */
+const ms=x=>`${Math.floor(x/60)}:${String(x%60).padStart(2,'0')}`;
+function qStats(){
+  const shown=STUDENTS.filter(x=>x.done).length;
+  return EQ.map((q,i)=>{
+    const r=rng(911+i*37+q.p), odd=EQ.length>=6&&i===4;   // one question shows what a faulty answer key looks like
+    let pct=Math.round(Math.max(12,Math.min(96,({1:76,2:62,4:46}[q.p]||60)+(r()-.5)*34)));
+    if(odd) pct=24;
+    const right=Math.round(shown*pct/100); let left=shown-right;
+    const picks=[0,0,0,0], wrong=[0,1,2,3].filter(k=>k!==q.a), w=wrong.map(()=>.2+r()); if(odd) w[0]=6;
+    const tot=w.reduce((a,b)=>a+b,0);
+    wrong.forEach((k,j)=>{const n=j===wrong.length-1?left:Math.min(left,Math.round((shown-right)*w[j]/tot)); picks[k]=n; left-=n;});
+    picks[q.a]=right;
+    const top=picks.indexOf(Math.max(...picks)), disc=odd?-.12:Math.round((.08+r()*.5)*100)/100;
+    const secs=Math.round(({1:48,2:96,4:172}[q.p]||90)*(.7+r()*.6));
+    const flags=[]; if(top!==q.a) flags.push('Check the answer key'); if(disc<.1) flags.push('Does not separate strong and weak students'); if(pct>=92) flags.push('Very easy'); else if(pct<30&&top===q.a) flags.push('Very hard');
+    return {n:i+1,t:q.t,o:q.o,a:q.a,p:q.p,sec:(ES[q.s]||SECTIONS[q.s]||''),shown,pct:Math.round(right/Math.max(1,shown)*100),picks,top,disc,secs,flags};
+  });
+}
+function openQuality(){
+  closeDrawer(true);
+  const qs=qStats(), flagged=qs.filter(q=>q.flags.length).length, avg=Math.round(qs.reduce((a,q)=>a+q.pct,0)/Math.max(1,qs.length));
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  const card=q=>`<article class="qm${q.flags.length?' flagged':''}" data-sec="${esc(q.sec)}" data-pct="${q.pct}" data-n="${q.n}" data-flag="${q.flags.length?1:0}">
+    <div class="qm-top"><span class="qm-n">Q${q.n}</span><span class="chip neutral">${esc(q.sec)}</span><span class="chip pts">${q.p} ${q.p===1?'point':'points'}</span>${q.flags.map(f=>`<span class="chip bad">${esc(f)}</span>`).join('')}</div>
+    <p class="qm-t">${esc(q.t)}</p>
+    <div class="qm-opts">${q.o.map((o,k)=>`<div class="qm-opt${k===q.a?' right':''}"><b>${'ABCD'[k]}</b><span class="qm-ot">${esc(o)}${k===q.a?' <em>correct</em>':''}</span><span class="qm-bar"><i style="width:${Math.round(q.picks[k]/Math.max(1,q.shown)*100)}%"></i></span><span class="qm-c">${q.picks[k]}</span></div>`).join('')}</div>
+    <div class="qm-stats"><div><span>Answered correctly</span><b>${q.pct}%</b></div><div><span>Students</span><b>${q.shown}</b></div><div><span>Average time</span><b>${ms(q.secs)}</b></div><div><span>Strong vs weak</span><b>${q.disc>0?'+':''}${q.disc.toFixed(2)}</b></div></div></article>`;
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer wide" role="dialog" aria-modal="true" aria-label="Question quality">
+    <div class="dhead"><div><h2>Question quality</h2><span class="muted">How every question performed in this session. Sample numbers in this demo.</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div class="qm-sum"><div><span>Questions</span><b>${qs.length}</b></div><div><span>Average correct</span><b>${avg}%</b></div><div><span>Need a look</span><b>${flagged}</b></div></div>
+    <div class="qm-tools"><label>Section<select id="qmSec"><option value="">All sections</option>${[...new Set(qs.map(q=>q.sec))].map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+      <label>Order<select id="qmSort"><option value="n">Exam order</option><option value="hard">Hardest first</option><option value="easy">Easiest first</option><option value="flag">Flagged first</option></select></label></div>
+    <div class="qm-list" id="qmList"></div>
+    <p class="muted qm-note">"Strong vs weak" is the share of the strongest 27% of students who answered correctly minus the share of the weakest 27%. Above 0.20 is healthy. Below 0 means stronger students did worse, so the question or its answer key should be checked.</p></aside>`;
+  document.body.appendChild(wrap);
+  const paint=()=>{ const sec=$('#qmSec').value, o=$('#qmSort').value; let v=qs.filter(q=>!sec||q.sec===sec);
+    v=v.slice().sort((a,b)=>o==='hard'?a.pct-b.pct:o==='easy'?b.pct-a.pct:o==='flag'?(b.flags.length-a.flags.length)||a.n-b.n:a.n-b.n);
+    $('#qmList').innerHTML=v.map(card).join('')||'<p class="muted">No questions in this section.</p>'; };
+  paint(); $('#qmSec').onchange=paint; $('#qmSort').onchange=paint;
+  $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
 }
 function replayCharts(){
   if(!$('.dash')) return;
