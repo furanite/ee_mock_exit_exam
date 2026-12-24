@@ -90,8 +90,8 @@ function renderLogin(){
     <label for="sid">Student ID<input id="sid" inputmode="numeric" autocomplete="off" placeholder="e.g. 202100417" maxlength="12"></label>
     <p class="formerr" id="loginErr" role="alert" hidden></p>
     <ul class="rules">
-      <li>${ic('one')}<span>You see one question at a time.</span></li>
-      <li>${ic('noback')}<span>Once you continue, you cannot go back to a question.</span></li>
+      <li>${ic('one')}<span>You see one question at a time and can move back and forward freely.</span></li>
+      <li>${ic('check')}<span>You can change any answer until you submit the exam.</span></li>
       <li>${ic('clock')}<span>The timer starts when you begin and does not pause.</span></li>
       <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
     </ul>
@@ -172,7 +172,9 @@ function startTimer(){
   tick = setInterval(async () => {
     if(state.left > 0) state.left--;
     paintTimer(); timeWarning();
-    if(state.preview){ if(state.left === 0){ clearInterval(tick); state.cur = {...state.cur, status:'submitted'}; renderDone(); } return; }
+    if(state.preview){ if(state.left === 0){ clearInterval(tick); applyStudent(previewSubmit(), false); } return; }
+    // tell the server this page is still open, so the host can see who is connected
+    if(n % 5 === 4) api('POST','/api/student/ping',{away: away || document.hidden}).catch(()=>{});
     // the server keeps the real clock: check in every 30 seconds and when time runs out
     if(state.left === 0 || ++n % 30 === 0){
       try{ const st = await api('GET','/api/student/state');
@@ -214,7 +216,9 @@ function renderExam(){
     <div class="progress"><i data-b="bar"></i></div><span><strong data-b="qn"></strong> / ${c.total}</span>
     <span class="timer">${ic('clock')}<span data-b="time"></span></span>
     ${calcBtn('btn white')}
-    <button class="btn" data-act="next" disabled>Continue ${ic('arrow','arrow')}${ic('lock','lockic')}</button>
+    <button class="btn white" data-act="nav">${ic('one')} Questions</button>
+    <button class="btn white" data-act="prev" aria-label="Previous question">${ic('arrow','flip')}</button>
+    <button class="btn" data-act="next"><span data-b="nextlabel">Next</span> ${ic('arrow','arrow')}</button>
   </div></section>`;
   buildCalc(); paintQuestion(false); paintTimer();
 }
@@ -223,57 +227,101 @@ function paintQuestion(animate){
   const q = state.cur, card = $('#qcard'); if(!card) return;
   const fill = () => {
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span><span class="sp"></span>
+      <button type="button" class="tool navtool" data-act="nav">${ic('one')} Questions <b data-b="count"></b></button>
       ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
       <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
-    <h1 class="qtext">${rich(q.text)}</h1>${figure(q.image)}
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt" style="--i:${i}"><input type="radio" name="ans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
-    <div class="qfoot"><span class="note">${ic('lock')} You cannot return to this question after you continue.</span>
-    <button class="btn" data-act="next" disabled>${q.n===q.total?'Submit exam':'Continue'} <kbd>Enter</kbd>${ic('arrow','arrow')}${ic('lock','lockic')}</button></div>`;
+    <h1 class="qtext"><span class="qno">${q.n}.</span> ${rich(q.text)}</h1>${figure(q.image)}
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt${q.chosen===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${q.chosen===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <div class="qfoot"><button class="btn ghost" data-act="prev"${q.n===1?' disabled':''}>${ic('arrow','flip')} Previous</button>
+      <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span><span class="saved" data-b="saved"></span></span>
+      <button class="btn" data-act="next"><span data-b="nextlabel"></span> <kbd>Enter</kbd>${ic('arrow','arrow')}</button></div>`;
     card.classList.remove('out'); card.classList.add('in');
     paintMeta();
   };
-  if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,280); } else fill();
+  if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,220); } else fill();
 }
 function paintMeta(){
-  const q = state.cur, si = q.sections.indexOf(q.section);
+  const q = state.cur, si = q.sections.indexOf(q.section), done = q.answered_count, left = q.total - done;
   const set=(k,v)=>$$(`[data-b=${k}]`).forEach(e=>{ if(e.textContent!==String(v)){e.textContent=v; if(k==='qn'&&e.closest('.big')){e.classList.remove('bump');void e.offsetWidth;e.classList.add('bump');}} });
   set('sid',q.student_id); set('sec',q.section); set('secn',si+1); set('qn',q.n);
-  $$('[data-b=bar]').forEach(e=>e.style.width=((q.n-1)/q.total*100)+'%');
-  $$('.progress[role=progressbar]').forEach(e=>e.setAttribute('aria-valuenow',q.n-1));
-  const rail=$('#rail'); if(rail) rail.innerHTML=q.sections.map((s,i)=>`<li class="${i<si?'done':i===si?'cur':''}"><span class="n">${i<si?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
-  $$('[data-act=next]').forEach(b=>b.disabled=true);
+  set('answered',done); set('left',left); set('count',`${done}/${q.total}`); set('nextlabel', q.n===q.total ? 'Review and submit' : 'Next');
+  $$('[data-b=bar]').forEach(e=>e.style.width=(done/q.total*100)+'%');
+  $$('.progress[role=progressbar]').forEach(e=>{e.setAttribute('aria-valuenow',done); e.setAttribute('aria-label',`${done} of ${q.total} questions answered`);});
+  const secDone = i => q.section_of.every((s,k)=>s!==i||q.answered[k]);
+  const rail=$('#rail'); if(rail) rail.innerHTML=q.sections.map((s,i)=>`<li class="${secDone(i)?'done':''}${i===si?' cur':''}"><span class="n">${secDone(i)?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
+  $$('[data-act=prev]').forEach(b=>b.disabled=q.n===1);
+  paintNav();
 }
+/* every change goes to the server straight away; the student can change it again until they submit */
+let saving = Promise.resolve(), saveSeq = 0;
 function selectOpt(i){
-  const opts=$$('.opt'); if(!opts[i]) return;
+  const q = state.cur, opts=$$('.opt'); if(!opts[i] || !q || q.status!=='active') return;
+  if(q.chosen === i) return;
   opts.forEach((o,k)=>{o.classList.toggle('sel',k===i); if(k===i) $('input',o).checked=true;});
-  $$('[data-act=next]').forEach(b=>b.disabled=false);
+  if(q.chosen == null){ q.answered_count++; q.answered[q.n-1] = true; }
+  q.chosen = i; paintMeta();
+  const n = q.n, seq = ++saveSeq, mark = t => $$('[data-b=saved]').forEach(e=>e.textContent=t);
+  mark('Saving…');
+  saving = saving.then(async () => {
+    try{
+      if(state.preview) previewAnswer(n, i); else { const st = await api('POST','/api/student/answer',{n, choice:i}); if(st.status!=='active') return applyStudent(st,false); }
+      if(seq === saveSeq) mark('Saved');
+    }catch(x){
+      if(x.status === 401) return signedOut();
+      if(seq === saveSeq){ mark('Not saved'); toast(esc(x.message) + ' Your answer was not saved yet. Choose it again.'); if(state.cur && state.cur.n === n){ state.cur.chosen = null; state.cur.answered[n-1] = false; state.cur.answered_count--; $$('.opt').forEach(o=>{o.classList.remove('sel'); $('input',o).checked=false;}); paintMeta(); } }
+    }
+  });
 }
-let advancing=false;
-async function next(){
-  const sel=$('.opt.sel input'); if(!sel||advancing) return;
-  advancing=true;
-  $$('[data-act=next]').forEach(b=>b.classList.add('locking'));
-  const wait = sleep(reduce.matches?0:380);
+function signedOut(){ clearInterval(tick); closeDrawer(true); state.cur = null; renderLogin(); toast('Sign in again to continue your exam.'); }
+let moving=false;
+async function goTo(n){
+  const q = state.cur; if(!q || q.status!=='active' || moving || n<1 || n>q.total || n===q.n) return;
+  moving = true; closeDrawer();
   try{
-    const st = state.preview ? previewNext() : await api('POST','/api/student/answer',{n:state.cur.n, choice:+sel.value});
-    await wait;
+    await saving;
+    const st = state.preview ? previewGoto(n) : await api('POST','/api/student/goto',{n});
     applyStudent(st, true);
-  }catch(x){
-    if(x.status === 401){ clearInterval(tick); state.cur = null; renderLogin(); toast('Sign in again to continue your exam.'); }
-    else toast(esc(x.message) + ' Your answer was not sent yet. Press Continue again.');
-  }
-  advancing=false;
-  $$('[data-act=next]').forEach(b=>b.classList.remove('locking'));
+  }catch(x){ if(x.status === 401) signedOut(); else toast(esc(x.message)); }
+  moving = false;
+}
+function next(){ const q = state.cur; if(!q) return; q.n === q.total ? askSubmit() : goTo(q.n+1); }
+function prev(){ const q = state.cur; if(q) goTo(q.n-1); }
+async function askSubmit(){
+  const q = state.cur; if(!q || q.status!=='active') return;
+  await saving; closeDrawer(true);
+  const left = q.total - q.answered_count;
+  const ok = await confirmBox('Submit your exam?', (left ? `You have answered ${q.answered_count} of ${q.total} questions. ${left} ${left===1?'question is':'questions are'} still unanswered and will score zero. ` : `You have answered all ${q.total} questions. `) + 'After you submit you cannot change anything.', 'Submit exam');
+  if(ok === null || !state.cur || state.cur.status!=='active') return;
+  try{ applyStudent(state.preview ? previewSubmit() : await api('POST','/api/student/submit',{}), false); }
+  catch(x){ if(x.status === 401) signedOut(); else toast(esc(x.message) + ' Your exam was not submitted yet. Try again.'); }
+}
+/* the question navigator: every question number, which are answered, and a way to jump to any of them */
+function navHtml(){
+  const q = state.cur;
+  return q.sections.map((sec,si)=>`<div class="navsec"><h3 class="h3">${esc(sec)}</h3><div class="navgrid">${q.section_of.map((s,k)=>s!==si?'':`<button type="button" class="navq${q.answered[k]?' ans':''}${k===q.n-1?' cur':''}" data-goto="${k+1}" aria-label="Question ${k+1}, ${q.answered[k]?'answered':'not answered'}${k===q.n-1?', current question':''}">${k+1}</button>`).join('')}</div></div>`).join('');
+}
+function paintNav(){ const b=$('#navBody'); if(b && state.cur && state.cur.status==='active'){ b.innerHTML=navHtml(); const c=state.cur; $('#navSum').innerHTML=`<div><span>Answered</span><b>${c.answered_count}</b></div><div><span>Not answered</span><b>${c.total-c.answered_count}</b></div><div><span>Questions</span><b>${c.total}</b></div>`; } }
+function openNav(){
+  const q = state.cur; if(!q || q.status!=='active') return;
+  const w = drawer('Questions', dhead('', 'Questions', 'Jump to any question. You can change answers until you submit.') + `
+    <div class="qm-sum" id="navSum"></div>
+    <div class="navkey"><span><i class="navq ans"></i>Answered</span><span><i class="navq"></i>Not answered</span><span><i class="navq cur"></i>You are here</span></div>
+    <div id="navBody"></div>
+    <button class="btn" id="navSubmit">${ic('check')} Submit exam</button>`);
+  paintNav();
+  w.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if(g) goTo(+g.dataset.goto); });
+  $('#navSubmit', w).onclick = askSubmit;
 }
 
 function renderDone(){
   const c = state.cur; document.body.classList.remove('calc-open');
-  const answered = c.answered != null ? c.answered : (state.preview ? state.preview.i : 0);
+  const answered = c.answered != null ? c.answered : 0;
   const used = c.used_seconds != null ? c.used_seconds : (state.preview ? state.preview.duration - state.left : 0);
   app.innerHTML=`<section class="view done">
     <svg class="bigcheck" viewBox="0 0 120 120" role="img" aria-label="Submitted"><circle cx="60" cy="60" r="54"/><path d="M36 62l16 16 32-34"/></svg>
     <h1>${state.preview?'End of the preview':'Your exam is submitted'}</h1>
-    <p class="muted donetext">${state.preview?`You went through ${answered} of ${c.total} questions.`:`Student ${esc(c.student_id)}, you answered ${answered} of ${c.total} questions in ${fmt(used)}. Your answers are saved and locked, and are marked automatically.`}</p>
+    <p class="muted donetext">${state.preview?`You answered ${answered} of ${c.total} questions. In a real exam the student's result appears here if "Show results right after submitting" is on.`:`Student ${esc(c.student_id)}, you answered ${answered} of ${c.total} questions in ${fmt(used)}. Your answers are saved and locked.`}</p>
+    ${c.result?resultCard(c.result):''}
     ${state.preview?`<span class="chip pts">${ic('eye')} Host preview: nothing was recorded</span><button class="btn" data-act="exitpreview">${ic('arrow','arrow')} Back to dashboard</button>`
       :`<div class="chiprow"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div>
         ${c.result_code?`<div class="card codebox"><span class="slabel">Your result code</span><strong class="code">${esc(c.result_code.slice(0,4))} ${esc(c.result_code.slice(4))}</strong><span class="muted small">Write this down or take a photo. When the department releases the results, you will need this code with your student ID to see yours.</span></div>`:''}
@@ -282,6 +330,16 @@ function renderDone(){
   const lv=$('#leave'); if(lv) lv.onclick=async()=>{ try{ await api('POST','/api/student/leave',{}); }catch(_){} state.cur=null; studentBoot(); };
 }
 
+function resultCard(r){
+  const C = 2*Math.PI*49;
+  return `<div class="card instant"><h2>${ic('trophy')} Your result</h2>
+    <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${r.percent} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-r.percent/100)}"/></svg><b>${Math.round(r.percent)}%</b></div>
+      <div class="instant-side"><span class="chip ${r.passed?'ok':'bad'}">${ic(r.passed?'check':'x')} ${r.passed?'Passed':'Not passed'} · pass mark ${r.pass_mark}%</span>
+        <strong class="instant-pts">${r.points} of ${r.total_points} points</strong>
+        <div class="tiers"><div>Correct<b>${r.correct}</b></div><div>Incorrect<b>${r.incorrect}</b></div><div>Not answered<b>${r.unanswered}</b></div></div></div></div>
+    <div><h3 class="h3 mb12">By section</h3><div class="sbars">${r.sections.map((x,i)=>`<div class="sbar"><span>${esc(x.section)}</span><div class="tr"><i style="--i:${i};width:${x.percent}%"></i></div><b>${x.percent}%</b></div>`).join('')}</div></div>
+    <p class="muted small nomargin">The questions and correct answers are not shown here, because other students may still be writing.</p></div>`;
+}
 function setZoom(z){ z = Math.max(0, Math.min(3, z|0)); document.body.dataset.zoom = z; store.set('examZoom', z); }
 setZoom(+store.get('examZoom') || 0);
 function openFormulas(){
@@ -291,8 +349,12 @@ function openFormulas(){
 
 /* ---------- host preview ("View as student"): runs in the browser only, nothing is sent or stored ---------- */
 function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
-function previewState(){ const p=state.preview, q=p.questions[p.i]; return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left}; }
-function previewNext(){ const p=state.preview; p.i++; return p.i>=p.questions.length ? {status:'submitted', student_id:'Preview', total:p.questions.length} : previewState(); }
+function previewState(){ const p=state.preview, q=p.questions[p.i]; p.answers=p.answers||{};
+  return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left,
+    chosen:p.i in p.answers?p.answers[p.i]:null, answered:p.questions.map((_,k)=>k in p.answers), section_of:p.questions.map(x=>p.sections.indexOf(x.section)), answered_count:Object.keys(p.answers).length}; }
+function previewAnswer(n,i){ state.preview.answers[n-1]=i; }
+function previewGoto(n){ state.preview.i=n-1; return previewState(); }
+function previewSubmit(){ const p=state.preview; return {status:'submitted', student_id:'Preview', total:p.questions.length, answered:Object.keys(p.answers||{}).length}; }
 async function startPreview(){
   try{
     const d = await api('GET','/api/host/preview');
@@ -308,6 +370,8 @@ function exitPreview(){ clearInterval(tick); closeDrawer(true); $$('.timewarn').
 app.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]'); if(!a) return;
   if(a.dataset.act==='next') next();
+  if(a.dataset.act==='prev') prev();
+  if(a.dataset.act==='nav') openNav();
   if(a.dataset.act==='exitpreview') exitPreview();
   if(a.dataset.act==='formulas') openFormulas();
   if(a.dataset.act==='zoomin'||a.dataset.act==='zoomout') setZoom((+document.body.dataset.zoom||0)+(a.dataset.act==='zoomin'?1:-1));
@@ -319,7 +383,10 @@ addEventListener('keydown',e=>{
   if(e.target.closest('#calc')||e.target.tagName==='INPUT'&&e.target.type!=='radio') return;
   const i='abcd'.indexOf(e.key.toLowerCase());
   if(i>=0&&e.key.length===1){selectOpt(i);e.preventDefault();}
+  else if($('#drawerWrap')||$('#modalWrap')) return;
   else if(e.key==='Enter'&&!e.target.closest('button')){next();e.preventDefault();}
+  else if(e.key==='ArrowRight'&&state.cur&&state.cur.n<state.cur.total){next();e.preventDefault();}
+  else if(e.key==='ArrowLeft'){prev();e.preventDefault();}
 });
 
 /* ---------- calculator (no eval: a small recursive-descent parser) ---------- */
@@ -398,7 +465,7 @@ async function hostBoot(){
   renderHostLogin();
 }
 function renderHostLogin(){
-  clearInterval(poll);
+  clearInterval(poll); clearInterval(livePoll); closeLive(); state.live = null;
   app.innerHTML=`<section class="view login"><form class="card" id="hostForm" novalidate>
     <div class="badge-ic">${ic('shield')}</div>
     <h1>Host sign-in</h1>
@@ -429,7 +496,9 @@ async function loadDash(animate){
     if(!animate && key === state.ovKey && $('.dash')) return;
     state.ov = ov; state.ovKey = key; applyTheme(ov.session.theme);
     renderDash(animate);
+    const lb=$('#liveBtn'), ls=$('#liveStrip'); if(lb) lb.onclick=openLive; if(ls){ ls.onclick=openLive; paintStrip(); }
   }catch(x){ hostError(x); }
+  startLivePoll();
   clearInterval(poll);
   if(state.csrf) poll = setInterval(()=>{ if(!$('#drawerWrap') && !$('#modalWrap') && !state.preview && !document.hidden) loadDash(false); }, 5000);
 }
@@ -452,6 +521,7 @@ function renderDash(animate){
     <button class="btn ghost" id="rosterBtn">${ic('users')} Student list <span class="chip neutral cnt">${ov.roster||'off'}</span></button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
+    ${st==='open'?`<button class="btn ghost" id="liveBtn">${ic('users')} Live monitoring</button>`:''}
     ${main}
     <button class="btn ghost" id="outBtn" aria-label="Sign out">${ic('x')} Sign out</button></div>
   <div class="toolrow"><span class="slabel">Results</span>
@@ -462,6 +532,7 @@ function renderDash(animate){
     <button class="btn ghost" id="historyBtn">${ic('history')} Past sessions</button>
     ${ov.backup.configured?`<button class="btn ghost" id="backupBtn">${ic('save')} Back up now</button><span class="chip ${ov.backup.last?(ov.backup.last.ok?'ok':'bad'):'neutral'}">${ov.backup.last?(ov.backup.last.ok?`Backed up ${new Date(ov.backup.last.at*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}`:'Last backup failed'):'No backup yet'}</span>`:''}
     ${ses.release!=='none'?`<span class="chip ok">${ic('check')} Results released to students</span>`:''}${ses.practice_open?`<span class="chip ${st==='open'?'neutral':'ok'}">${ic('bolt')} Practice ${st==='open'?'paused during the exam':'open'}</span>`:''}</div>
+  ${st==='open'?`<button type="button" class="card livestrip" id="liveStrip" aria-label="Open live monitoring"></button>`:''}
   ${setup}
   <div class="kpis">
     ${kpi(0,'target','Average score',s.average ?? '—','%',s.median==null?'No submitted attempts yet':`Median ${s.median}% · spread ±${s.std_dev ?? 0}`,1)}
@@ -483,7 +554,7 @@ function renderDash(animate){
   ${hardest}
   <div class="card tablewrap"><table id="stuTable"><thead><tr><th>Student</th><th>Status</th><th>Score</th><th>Right / wrong / blank</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
     <tbody>${ov.students.length?ov.students.map((x,i)=>{const done=x.status==='submitted';
-      return `<tr style="--i:${Math.min(i,20)}"><td class="id">${esc(x.student_id)}${x.name?`<span class="sname">${esc(x.name)}</span>`:''}</td><td>${done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} Question ${Math.min(x.progress+1,x.questions)} of ${x.questions}</span>`}${x.flags.left_window?` <span class="chip flagc" title="Times this student left the exam window">${ic('flag')} Left window ×${x.flags.left_window}</span>`:''}${x.flags.copy_paste?` <span class="chip flagc">Copy/paste ×${x.flags.copy_paste}</span>`:''}${x.extra_minutes?` <span class="chip neutral">+${x.extra_minutes} min</span>`:''}</td>
+      return `<tr style="--i:${Math.min(i,20)}"><td class="id">${esc(x.student_id)}${x.name?`<span class="sname">${esc(x.name)}</span>`:''}</td><td>${done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} Answered ${x.progress} of ${x.questions}</span>`}${x.flags.left_window?` <span class="chip flagc" title="Times this student left the exam window">${ic('flag')} Left window ×${x.flags.left_window}</span>`:''}${x.flags.copy_paste?` <span class="chip flagc">Copy/paste ×${x.flags.copy_paste}</span>`:''}${x.extra_minutes?` <span class="chip neutral">+${x.extra_minutes} min</span>`:''}</td>
       <td>${done?`<span class="mini"><i style="width:${x.percent}%"></i></span><b>${x.percent}%</b> <span class="muted">${x.points}/${x.total_points}</span>`:'—'}</td><td>${x.correct} / ${x.incorrect} / ${done?x.unanswered:'—'}</td><td>${done?dur(x.seconds_used):'—'}</td><td>${done?esc(x.strongest):'—'}</td><td>${done?esc(x.weakest):'—'}</td>
       <td class="right">${!done&&st==='open'?`<button class="linkbtn" data-extra="${x.id}" data-sid="${esc(x.student_id)}">${ic('clock')} Extra time</button> <button class="linkbtn" data-resume="${x.id}" data-sid="${esc(x.student_id)}">${x.resume_ok?`${ic('check')} Sign-in allowed`:`${ic('id')} Allow sign-in again`}</button> `:''}<button class="linkbtn" data-att="${x.id}">${ic('eye')} View attempt ${ic('arrow')}</button></td></tr>`;}).join(''):`<tr><td colspan="8" class="muted empty">No students have signed in yet.</td></tr>`}</tbody></table></div>
   </section>`;
@@ -747,6 +818,63 @@ function openQuality(){
   paint(); ['#qmSec','#qmPts','#qmSort'].forEach(q=>$w(q).onchange=paint);
 }
 
+/* ---------- host: live monitoring (read-only; refreshed every few seconds while the exam is open) ---------- */
+const LIVE = {writing:['Writing','ok'], away:['Away from window','away'], stuck:['Stuck on a question','stuck'], disconnected:['Disconnected','off'], submitted:['Submitted','done']};
+const ALERT = {left_window:'Left the exam window', returned:'Came back to the exam window', fullscreen_exit:'Left full screen', copy:'Tried to copy', paste:'Tried to paste', submitted:'Submitted the exam', disconnected:'Lost the connection', stuck:'Has been on one question for over 4 minutes'};
+let livePoll = null, liveFilter = 'all';
+function startLivePoll(){
+  clearInterval(livePoll);
+  if(!state.csrf || !state.ov || state.ov.session.status !== 'open'){ closeLive(); return; }
+  const run = async () => {
+    if(document.hidden || state.preview || (!$('#liveStrip') && !$('#liveWrap'))) return;
+    try{ state.live = await api('GET','/api/host/live'); paintStrip(); paintLive(); }
+    catch(x){ if(x.status === 401){ clearInterval(livePoll); closeLive(); } }
+  };
+  run(); livePoll = setInterval(run, 3000);
+}
+function paintStrip(){
+  const el = $('#liveStrip'), d = state.live; if(!el) return;
+  if(!d){ el.innerHTML = `<span class="live"><i></i>Live</span><span class="muted">Loading…</span>`; return; }
+  const c = d.counts;
+  el.innerHTML = `<span class="live"><i></i>Live now</span>${Object.keys(LIVE).map(k=>`<span class="lchip s-${LIVE[k][1]}${c[k]?'':' zero'}"><i></i>${LIVE[k][0]} <b>${c[k]}</b></span>`).join('')}<span class="sp"></span><span class="linkbtn">Open live monitoring ${ic('arrow')}</span>`;
+}
+function openLive(){
+  if($('#liveWrap')) return;
+  const w = document.createElement('div'); w.id = 'liveWrap'; w.setAttribute('role','region'); w.setAttribute('aria-label','Live monitoring');
+  w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="sp"></span><span class="chip neutral">${ic('lock')} Read-only</span></div>
+    <div class="live-kpis" id="liveKpis"></div>
+    <div class="live-cols"><div><div class="live-bar"><div class="live-filters" id="liveFilters" role="group" aria-label="Show"></div></div><div class="live-grid" id="liveGrid"></div></div>
+      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed"></ol></aside></div>`;
+  document.body.appendChild(w); document.body.classList.add('live-open');
+  $('#liveBack', w).onclick = closeLive; $('#liveBack', w).focus();
+  w.addEventListener('click', e => {
+    const f = e.target.closest('[data-lf]'); if(f){ liveFilter = f.dataset.lf; return paintLive(); }
+    const t = e.target.closest('[data-live]'); if(t) openAttempt(+t.dataset.live);
+  });
+  w.addEventListener('keydown', e => { if(e.key === 'Escape' && !$('#drawerWrap') && !$('#modalWrap')) closeLive(); });
+  paintLive(); startLivePoll();
+}
+function closeLive(){ const w = $('#liveWrap'); if(w){ w.remove(); document.body.classList.remove('live-open'); } }
+function paintLive(){
+  const w = $('#liveWrap'), d = state.live; if(!w || !d) return;
+  const c = d.counts, all = d.students, active = all.filter(x=>x.state!=='submitted');
+  const avg = active.length ? Math.round(active.reduce((a,x)=>a+x.answered,0)/active.length) : 0, total = all.length ? all[0].total : 0;
+  $('#liveKpis').innerHTML = Object.keys(LIVE).map(k=>`<div class="card lkpi s-${LIVE[k][1]}${c[k]?'':' zero'}"><span>${LIVE[k][0]}</span><b>${c[k]}</b></div>`).join('') + `<div class="card lkpi"><span>Average answered</span><b>${avg}<small> of ${total}</small></b></div>`;
+  const need = x => ['away','stuck','disconnected'].includes(x.state);
+  const filters = [['all','All students',all.length],['need','Needs attention',all.filter(need).length],['writing','Writing',c.writing],['submitted','Submitted',c.submitted]];
+  $('#liveFilters').innerHTML = filters.map(([k,l,n])=>`<button type="button" data-lf="${k}" aria-pressed="${liveFilter===k}">${l} <b>${n}</b></button>`).join('');
+  const show = all.filter(x => liveFilter==='all' || (liveFilter==='need' ? need(x) : x.state===liveFilter));
+  $('#liveGrid').innerHTML = show.map(x => { const L = LIVE[x.state], done = x.state==='submitted';
+    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}" aria-label="Student ${esc(x.student_id)}, ${L[0]}">
+      <span class="lrow"><span class="lsid">${esc(x.student_id)}</span><span class="ldot" title="${L[0]}"></span></span>${x.name?`<span class="lname">${esc(x.name)}</span>`:''}
+      <span class="lq">${done?`Submitted · ${x.answered} of ${x.total} answered`:`<b>Question ${x.question} of ${x.total}</b> · ${esc(x.section||'')}`}</span>
+      <span class="lbar"><i style="width:${x.total?x.answered/x.total*100:0}%"></i></span>
+      <span class="lstats"><span>${done?'Time used':'On this question'}<b>${dur(done?x.used_seconds:x.on_question_seconds)}</b></span><span>Answered<b>${x.answered}</b></span><span>Score so far<b>${x.score_so_far==null?'—':x.score_so_far+'%'}</b></span></span>
+      <span class="lchips">${done?'':`<span class="lchip s-${L[1]}"><i></i>${L[0]}</span>`}${x.left_window?`<span class="lchip s-away plain">Left window ×${x.left_window}</span>`:''}${x.extra_minutes?`<span class="lchip plain">+${x.extra_minutes} min</span>`:''}</span></button>`; }).join('')
+    || `<p class="muted">${all.length?'No students match this filter.':'No student has signed in yet.'}</p>`;
+  $('#liveFeed').innerHTML = d.alerts.map(a=>`<li class="a-${a.type}"><time>${new Date(a.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time><span><b>${esc(a.student_id)}</b> ${ALERT[a.type]||esc(a.type)}</span></li>`).join('') || '<li class="muted">Nothing to report yet.</li>';
+}
+
 /* ---------- host: past sessions ---------- */
 async function openHistory(){
   let d; try{ d=await api('GET','/api/host/history'); }catch(x){ return hostError(x); }
@@ -803,6 +931,7 @@ function openSettings(){
       <div class="fields"><label class="field wide">What students can see with their result code<select id="sRelease" ${ses.status==='closed'?'':'disabled'}>
         <option value="none" ${ses.release==='none'?'selected':''}>Nothing yet</option><option value="summary" ${ses.release==='summary'?'selected':''}>Their report: scores, strong and weak areas, pacing (no questions shown)</option><option value="review" ${ses.release==='review'?'selected':''}>Their report plus every question, the correct answers and explanations</option></select></label></div>
       <p class="muted helptext">${ses.status==='closed'?'Students go to the results page with their ID and the code shown when they submitted. You can find any student\'s code in their attempt.':'This unlocks when the exam is closed.'} Choose the second option only if you do not plan to reuse these questions.</p>
+      <label class="check"><input type="checkbox" id="sInstant" ${ses.instant_results?'checked':''}><span><strong>Show results right after submitting.</strong> Each student sees their own score, pass or not, and section scores as soon as they submit. The questions and correct answers are never shown at that point, because other students may still be writing.</span></label>
       <label class="check"><input type="checkbox" id="sPractice" ${ses.practice_open?'checked':''}><span><strong>Open practice mode.</strong> Students can work through the ${state.ov.bank.practice_questions} practice questions with answers and explanations. It pauses by itself while an exam is running.</span></label></details>
     <details class="pctbox"><summary>${ic('shield')} Change the host password</summary>
       <div class="fields"><label class="field wide">Current password<input id="pwOld" type="password" autocomplete="current-password"></label><label class="field wide">New password (at least 10 characters)<input id="pwNew" type="password" autocomplete="new-password"></label></div>
@@ -830,7 +959,7 @@ function openSettings(){
     say(short?`Filled in ${total} questions. The bank is ${short} short of what the percentages ask for; add questions or adjust the numbers.`:`Filled in ${total} questions. Check the table, then save.`);
   };
   $('#saveSet').onclick=async()=>{
-    const data={theme:$('#sTheme').value, practice_open:$('#sPractice').checked};
+    const data={theme:$('#sTheme').value, practice_open:$('#sPractice').checked, instant_results:$('#sInstant').checked};
     if(ses.status==='closed'&&$('#sRelease').value!==ses.release) data.release=$('#sRelease').value;
     if(draft){ data.name=$('#sName').value.trim(); data.duration_min=Math.floor(+$('#sDur').value); data.pass_mark=Math.floor(+$('#sPass').value);
       Object.assign(data,{same_set:$('#sSame').checked, shuffle_order:$('#sOrder').checked, shuffle:$('#sShuffle').checked, instructions:$('#sInstr').value, formula_text:$('#sFormula').value});

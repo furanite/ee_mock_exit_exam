@@ -31,7 +31,7 @@ MAX_ZIP_UNPACKED = 60 * 1024 * 1024
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I, so codes are easy to copy by hand
 FORMULA_IMAGE = "__formula__"
 DEFAULT_INSTRUCTIONS = """This is a mock of the exit exam. Treat it like the real one.
-You will see one question at a time. Once you continue, you cannot go back.
+You will see one question at a time. You can move back and forward and change your answers until you submit.
 The timer starts when you press Start and does not pause.
 Every question has four options and exactly one correct answer. There is no penalty for a wrong answer, so answer every question.
 Use only the on-screen calculator and the formula sheet. Phones, notes and other websites are not allowed.
@@ -986,6 +986,7 @@ class Exam:
             left = {r["attempt_id"]: r["n"] for r in self.db.execute(
                 "SELECT e.attempt_id, COUNT(*) n FROM events e JOIN attempts t ON t.id=e.attempt_id WHERE t.session_id=? AND e.type='left_window' GROUP BY e.attempt_id", (sess["id"],))}
             students, counts = [], {"writing": 0, "away": 0, "stuck": 0, "disconnected": 0, "submitted": 0}
+            current_alerts = []      # things that are true right now but are not stored events
             for r in rows:
                 m, p = marks.get(r["id"]), self.presence.get(r["id"])
                 on_question = max(0, int(min(now, r["deadline"]) - r["q_started_at"]))
@@ -1001,6 +1002,10 @@ class Exam:
                     state = "writing"
                 counts[state] += 1
                 done = r["status"] == "submitted"
+                if state == "disconnected" and sess["status"] == "open":
+                    current_alerts.append({"at": p["seen"] if p else r["q_started_at"], "type": "disconnected", "student_id": r["student_id"], "id": r["id"]})
+                elif state == "stuck":
+                    current_alerts.append({"at": r["q_started_at"] + STUCK_AFTER, "type": "stuck", "student_id": r["student_id"], "id": r["id"]})
                 students.append({"id": r["id"], "student_id": r["student_id"], "name": roster.get(r["student_id"], ""), "state": state,
                                  "question": None if done else r["pos"] + 1, "section": None if done else current.get(r["id"]), "total": totals.get(r["id"], 0),
                                  "answered": m["answered"] if m else 0, "on_question_seconds": None if done else on_question,
@@ -1010,6 +1015,7 @@ class Exam:
             alerts = [{"at": e["at"], "type": e["type"], "student_id": e["student_id"], "id": e["attempt_id"]} for e in self.db.execute(
                 "SELECT e.at, e.type, e.attempt_id, t.student_id FROM events e JOIN attempts t ON t.id=e.attempt_id WHERE t.session_id=? ORDER BY e.id DESC LIMIT 40", (sess["id"],))]
             alerts += [{"at": r["submitted_at"], "type": "submitted", "student_id": r["student_id"], "id": r["id"]} for r in rows if r["status"] == "submitted"]
+            alerts += current_alerts
             alerts.sort(key=lambda a: -a["at"])
             return {"session": {"name": sess["name"], "status": sess["status"]}, "now": now, "stuck_after": STUCK_AFTER, "counts": counts,
                     "students": students, "alerts": alerts[:40]}

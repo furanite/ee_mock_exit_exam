@@ -985,7 +985,7 @@ class LiveMonitoring(Base):
         self.assertEqual((by["202100417"]["question"], by["202100417"]["answered"], by["202100417"]["score_so_far"]), (2, 1, 100))
         self.assertEqual(by["202100418"]["left_window"], 1)
         self.assertGreaterEqual(by["202100419"]["on_question_seconds"], exam_core.STUCK_AFTER)
-        self.assertEqual({(x["type"], x["student_id"]) for x in data["alerts"]}, {("left_window", "202100418"), ("submitted", "202100421")})
+        self.assertEqual({(x["type"], x["student_id"]) for x in data["alerts"]}, {("left_window", "202100418"), ("submitted", "202100421"), ("stuck", "202100419"), ("disconnected", "202100420")})
         # coming back clears the flag, and a check-in brings a lost student back
         b.post("/api/student/event", {"type": "returned"})
         d.post("/api/student/ping", {"away": False})
