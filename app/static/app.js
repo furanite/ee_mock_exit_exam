@@ -227,7 +227,7 @@ function paintQuestion(animate){
   const q = state.cur, card = $('#qcard'); if(!card) return;
   const fill = () => {
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span><span class="sp"></span>
-      <button type="button" class="tool navtool" data-act="nav">${ic('one')} Questions <b data-b="count"></b></button>
+      <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button>
       ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
       <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
     <h1 class="qtext"><span class="qno">${q.n}.</span> ${rich(q.text)}</h1>${figure(q.image)}

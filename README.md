@@ -14,7 +14,9 @@ A mock exit exam for the Electrical Engineering Department, College of Engineeri
 ## Features
 
 For students
-- Sign in with a student ID, read the instructions, then one question at a time. There is no way back, in the page or on the server.
+- Sign in with a student ID, read the instructions, then one question at a time. Students can move back and forward, jump to any question from a navigator, and change answers until they submit.
+- The screen always shows how many questions are answered and how many are left, and asks for confirmation before submitting with unanswered questions.
+- Right after submitting, each student sees their own score, pass or not, and section scores (the host can turn this off). The questions and correct answers are not shown at that point.
 - Questions can carry a picture and formulas (written as `$...$`, drawn by a copy of KaTeX served from the Pi).
 - Countdown timer kept by the server with warnings at 30, 10, 5 and 1 minutes, an on-screen scientific calculator, a formula sheet and larger or smaller text.
 - After the host releases results: a personal report at `/results` (student ID plus the result code shown at the end of the exam) with section and outcome scores, pacing feedback, an optional answer review and progress across sessions.
@@ -26,11 +28,12 @@ For the department
 - Optional student list (roster): only listed IDs can sign in, and names appear in the reports.
 - "View as student" preview in which nothing is recorded.
 - Live dashboard: average, median, spread, pass rate, score distribution, section and learning-outcome averages, accuracy by question weight, hardest questions, and each student's attempt with strongest and weakest areas.
+- Live monitoring while the exam is open: a strip on the dashboard and a full screen with one tile per student showing the current question, answers so far, time on the question and score so far, with separate colours for away from the window, stuck on a question and disconnected, and a feed of alerts. It is read-only.
 - Invigilation aids: flags when a student leaves the exam window, copies or pastes; extra time for one student; "Allow sign-in again" after a computer failure.
 - Question quality report (how well each question separates strong from weak students), comparison with past sessions, and print layouts that save as PDF from the browser's print dialog.
 - One click exports every metric and attempt into a folder and a ZIP of the same folder, including `results.xlsx`, an Excel workbook with a dashboard of charts and sheets for students, sections, outcomes, questions, answers and invigilation.
 - Optional automatic copy of the database and exports to a USB stick (`--backup-dir`).
-- Every answer is marked automatically the moment it is sent. Attempts are read-only: no screen or request can change one, and the database refuses edits to them.
+- Every answer is marked automatically the moment it is saved. Once an attempt is submitted it is read-only: no screen or request can change it, and the database refuses edits to it.
 - Nine looks to choose from, checked on PC screens from 1366x768 to 2560x1440 and with Windows scaling at 125% and 150%. Fonts, icons and logos are all served by the Pi, so no internet is needed.
 
 The server uses the Python standard library only. Two libraries are bundled in the repository so nothing has to be installed: KaTeX (formulas, MIT licence) in `app/static/vendor` and XlsxWriter (Excel report, BSD licence) in `app/vendor`.
@@ -52,14 +55,14 @@ No networked system can honestly be called impossible to break into, so the app 
 
 - The host password is stored only as a salted scrypt hash. Five wrong passwords lock host sign-in for 15 minutes.
 - Sessions are random 256-bit tokens kept in HttpOnly, SameSite=Strict cookies; only a hash of each token is stored. Host changes also need a per-session CSRF token and a same-origin check.
-- Students never receive correct answers or scores. The question order, the timer, the no-going-back rule and the marking are all enforced on the server, so editing the page in the browser gains nothing.
+- Students never receive correct answers or scores. The question set and order, the timer, the lock after submitting and the marking are all enforced on the server, so editing the page in the browser gains nothing.
 - One attempt per student ID. A second sign-in with an ID that is in use is refused unless the host allows it for that student. With a student list uploaded, unknown IDs are refused.
 - Results need the student ID and an 8-character code shown only to that student, with a limit on wrong guesses. Pictures are served only to the host and to students whose current question uses them.
 - Uploaded files are checked: size limits, real image types only, and ZIP entries are read by name without unpacking paths to disk.
 - All database queries are parameterised. All text is escaped before display, and a strict Content-Security-Policy blocks inline and outside scripts.
 - Only files listed at start-up can be served, so path tricks cannot reach the database or the code.
 - Request size limits, per-address rate limits and connection time-outs.
-- Database triggers make answers, submitted attempts and the audit log impossible to edit or delete, even for code inside the app.
+- Database triggers make submitted attempts, their answers and the audit log impossible to edit or delete, even for code inside the app. While a student is still writing, only their own answer choices and time counters can change; the questions they were given cannot.
 - Exported spreadsheets are protected against formula injection (CSV cells are prefixed, and the Excel workbook stores text only, never formulas).
 - Nothing is downloaded or installed at run time; the two bundled libraries are fixed copies in the repository. The service runs as an unprivileged, sandboxed user.
 - Optional HTTPS (see the setup guide).

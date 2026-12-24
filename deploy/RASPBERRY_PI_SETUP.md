@@ -52,9 +52,9 @@ Give the Pi a fixed address on the lab network (a DHCP reservation on the router
 4. **Exam settings**: session name, time allowed, pass mark, look, instructions, formula sheet, and how many 1, 2 and 4 point questions each section has. If the bank has more questions than that, they are picked at random when the exam opens. Every student gets the same picked set unless you turn that off; a separate switch gives each student a different order.
 5. **View as student** to check it. Nothing is recorded in this mode.
 6. **Open the exam**. From here the bank and settings are locked.
-7. Watch the dashboard. Rows are flagged when a student leaves the exam window. **Extra time** adds minutes for one student. If a student's computer fails, use **Allow sign-in again** on their row; without that, a second sign-in with an ID that is already in use is refused.
+7. Watch the dashboard, or open **Live monitoring** for one tile per student: amber means away from the exam window, violet means more than 4 minutes on one question, red means the student's computer stopped checking in. Rows are also flagged when a student leaves the exam window. **Extra time** adds minutes for one student. If a student's computer fails, use **Allow sign-in again** on their row; without that, a second sign-in with an ID that is already in use is refused.
 8. **Close the exam**, then **Download all results (ZIP)** or **Excel report with charts**. The same folder and ZIP are also kept on the Pi in `/var/lib/ee-exam/exports`.
-9. In **Exam settings** choose what students may see at `/results` (nothing, their scores, or scores with an answer review) and whether `/practice` is open. Students need their ID and the result code shown at the end of their exam.
+9. Students see their own score right after submitting unless you switch off **Show results right after submitting** in Exam settings. In **Exam settings** also choose what students may see later at `/results` (nothing, their scores, or scores with an answer review) and whether `/practice` is open. Students need their ID and the result code shown at the end of their exam.
 10. **New session** keeps the bank and settings and starts with no students. Old sessions stay available under **Past sessions**.
 
 ## 6. Lock the Pi down
