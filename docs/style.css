@@ -461,3 +461,49 @@ body[data-theme=E] .side .tbox .timer{font-size:22px;white-space:nowrap}
 .qm-opt.right>b{background:var(--ok-bg);color:var(--ok);border-color:transparent}
 .qm-c{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
 .qm-note{font-size:13px;margin:0}
+
+/* ---------- moving between questions ---------- */
+.ic.flip{transform:scaleX(-1)}
+.btn:hover:not(:disabled) .ic.flip{transform:scaleX(-1) translateX(4px)}
+.qno{color:var(--muted);font-weight:700;margin-right:4px}
+@media (max-width:1500px){body[data-side] .navtool .lbl{display:none}}
+.navtool b{font-variant-numeric:tabular-nums;background:var(--surface);border-radius:10px;padding:1px 7px;margin-left:2px;font-size:12px}
+.qfoot .note{flex:1 1 200px;justify-content:center;text-align:center}
+.qfoot .note .saved{font-size:12px;font-weight:700;color:var(--ok);min-width:52px;text-align:left}
+.qfoot .btn.ghost{min-height:48px;padding:12px 18px;font-size:15px}
+.navsec{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.navgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:8px}
+.navq{min-height:44px;border-radius:var(--r-sm);border:1.5px solid var(--line);background:var(--surface);color:var(--text);font:700 14px var(--font);font-variant-numeric:tabular-nums;transition:transform .12s,background .2s,border-color .2s}
+button.navq:hover{transform:translateY(-2px);border-color:var(--accent)}
+.navq.ans{background:var(--primary);border-color:var(--primary);color:var(--primary-ink)}
+.navq.cur{outline:3px solid var(--accent);outline-offset:2px}
+.navkey{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--muted)}
+.navkey span{display:inline-flex;gap:8px;align-items:center}
+.navkey i.navq{display:inline-block;width:18px;height:18px;min-height:0;border-radius:5px}
+.navkey i.navq.cur{outline-width:2px}
+.dock .btn.white[data-act=prev],.dock .btn.white[data-act=nav]{padding:11px 14px}
+/* ---------- result right after submitting ---------- */
+.instant{width:min(560px,100%);padding:22px 24px;display:flex;flex-direction:column;gap:16px;text-align:left}
+.instant h2{margin:0;font:700 18px var(--display);display:flex;gap:8px;align-items:center}
+.instant h2 .ic{color:var(--accent-text)}
+.instant-side{flex:1 1 240px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;min-width:0}
+.instant-pts{font:700 18px var(--display)}
+.instant .tiers{width:100%;flex:none}
+.done:has(.instant){justify-content:flex-start}
+.done:has(.instant) .bigcheck{width:76px;height:76px}
+.modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:31;width:min(440px,calc(100% - 32px));padding:26px;display:flex;flex-direction:column;gap:14px}
+.modal h2{margin:0;font:700 22px var(--display)}
+.modal p{margin:0}
+.btnrow{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+#modalWrap .scrim{z-index:30}
+.qmeta .sp{flex:1}
+.tool{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);background:var(--surface2);color:var(--text);border-radius:var(--r-sm);padding:7px 11px;font:600 13px var(--font);min-height:36px}
+@media (max-width:600px){
+  .dock{left:8px;right:8px;transform:none;max-width:none;padding:8px 10px;gap:6px 10px;border-radius:24px;animation-name:fade}
+  .dock>span:first-child,.dock .progress{display:none}
+  .dock .btn,.dock .btn.white{padding:10px 12px;min-height:42px}
+  body[data-meta=dock] .exam-grid{padding-bottom:150px}
+  .qfoot{flex-wrap:wrap;gap:10px}
+  .qfoot .note{order:-1;flex:1 0 100%;justify-content:center}
+}
+@media (max-width:600px){html,body{overflow-x:clip}}

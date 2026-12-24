@@ -80,8 +80,8 @@ function renderLogin(){
     <h1>Sign in to start</h1>
     <label for="sid">Student ID<input id="sid" inputmode="numeric" autocomplete="off" placeholder="e.g. 202100417" maxlength="12"></label>
     <ul class="rules">
-      <li>${ic('one')}<span>You see one question at a time.</span></li>
-      <li>${ic('noback')}<span>Once you continue, you cannot go back to a question.</span></li>
+      <li>${ic('one')}<span>You see one question at a time and can move back and forward freely.</span></li>
+      <li>${ic('check')}<span>You can change any answer until you submit the exam.</span></li>
       <li>${ic('clock')}<span>The timer starts when you begin and does not pause.</span></li>
       <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
     </ul>
@@ -135,70 +135,114 @@ function renderExam(){
     <div class="progress"><i data-b="bar"></i></div><span><strong data-b="qn"></strong> / ${EQ.length}</span>
     <span class="timer">${ic('clock')}<span data-b="time"></span></span>
     ${calcBtn('btn white')}
-    <button class="btn" data-act="next" disabled>Continue ${ic('arrow','arrow')}${ic('lock','lockic')}</button>
+    <button class="btn white" data-act="nav">${ic('one')} Questions</button>
+    <button class="btn white" data-act="prev" aria-label="Previous question">${ic('arrow','flip')}</button>
+    <button class="btn" data-act="next"><span data-b="nextlabel">Next</span> ${ic('arrow','arrow')}</button>
   </div></section>`;
   buildCalc(); paintQuestion(false); paintTimer();
 }
 
 function paintQuestion(animate){
-  const q=EQ[state.qi], card=$('#qcard'); if(!card) return;
+  const q=EQ[state.qi], card=$('#qcard'), mine=state.answers[state.qi]; if(!card) return;
   const fill=()=>{
-    card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span></div>
-    <h1 class="qtext">${esc(q.t)}</h1>
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt" style="--i:${i}"><input type="radio" name="ans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
-    <div class="qfoot"><span class="note">${ic('lock')} You cannot return to this question after you continue.</span>
-    <button class="btn" data-act="next" disabled>${state.qi===EQ.length-1?'Submit exam':'Continue'} <kbd>Enter</kbd>${ic('arrow','arrow')}${ic('lock','lockic')}</button></div>`;
+    card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span><span class="sp"></span>
+      <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button></div>
+    <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${esc(q.t)}</h1>
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <div class="qfoot"><button class="btn ghost" data-act="prev">${ic('arrow','flip')} Previous</button>
+      <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span></span>
+      <button class="btn" data-act="next"><span data-b="nextlabel"></span> <kbd>Enter</kbd>${ic('arrow','arrow')}</button></div>`;
     card.classList.remove('out'); card.classList.add('in');
     paintMeta();
   };
-  if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,280); } else fill();
+  if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,220); } else fill();
 }
+const answeredCount=()=>EQ.filter((_,i)=>state.answers[i]!==undefined).length;
 function paintMeta(){
-  const q=EQ[state.qi], n=state.qi+1;
+  const q=EQ[state.qi], n=state.qi+1, done=answeredCount();
   const set=(k,v)=>$$(`[data-b=${k}]`).forEach(e=>{ if(e.textContent!==String(v)){e.textContent=v; if(k==='qn'&&e.closest('.big')){e.classList.remove('bump');void e.offsetWidth;e.classList.add('bump');}} });
   set('sid',state.sid); set('sec',ES[q.s]); set('secn',q.s+1); set('qn',n);
-  $$('[data-b=bar]').forEach(e=>e.style.width=(state.qi/EQ.length*100)+'%');
-  $$('.progress[role=progressbar]').forEach(e=>e.setAttribute('aria-valuenow',state.qi));
-  const rail=$('#rail'); if(rail) rail.innerHTML=ES.map((s,i)=>`<li class="${i<q.s?'done':i===q.s?'cur':''}"><span class="n">${i<q.s?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
-  $$('[data-act=next]').forEach(b=>b.disabled=true);
+  set('answered',done); set('left',EQ.length-done); set('count',`${done}/${EQ.length}`); set('nextlabel',n===EQ.length?'Review and submit':'Next');
+  $$('[data-b=bar]').forEach(e=>e.style.width=(done/EQ.length*100)+'%');
+  $$('.progress[role=progressbar]').forEach(e=>{e.setAttribute('aria-valuenow',done);e.setAttribute('aria-label',`${done} of ${EQ.length} questions answered`);});
+  const secDone=i=>EQ.every((x,k)=>x.s!==i||state.answers[k]!==undefined);
+  const rail=$('#rail'); if(rail) rail.innerHTML=ES.map((s,i)=>`<li class="${secDone(i)?'done':''}${i===q.s?' cur':''}"><span class="n">${secDone(i)?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
+  $$('[data-act=prev]').forEach(b=>b.disabled=state.qi===0);
+  paintNav();
 }
+// an answer is saved the moment it is chosen and can be changed until the exam is submitted
 function selectOpt(i){
   const opts=$$('.opt'); if(!opts[i]) return;
   opts.forEach((o,k)=>{o.classList.toggle('sel',k===i); if(k===i) $('input',o).checked=true;});
-  $$('[data-act=next]').forEach(b=>b.disabled=false);
+  state.answers[state.qi]=i; paintMeta();
 }
-let advancing=false;
-function next(){
-  const sel=$('.opt.sel input'); if(!sel||advancing) return;
-  advancing=true;
-  state.answers[state.qi]=+sel.value; state.times[state.qi]=Math.max(1,Math.round((Date.now()-state.qStart)/1000));
-  $$('[data-act=next]').forEach(b=>b.classList.add('locking'));
-  setTimeout(()=>{
-    advancing=false;
-    $$('[data-act=next]').forEach(b=>b.classList.remove('locking'));
-    if(state.qi===EQ.length-1) return finish();
-    state.qi++; state.qStart=Date.now(); paintQuestion(true);
-  }, reduce.matches?0:380);
+function leaveQuestion(){ state.times[state.qi]=(state.times[state.qi]||0)+Math.max(0,Math.round((Date.now()-state.qStart)/1000)); state.qStart=Date.now(); }
+function goTo(k){ if(k<0||k>=EQ.length||k===state.qi) return; closeDrawer(); leaveQuestion(); state.qi=k; paintQuestion(true); }
+function next(){ state.qi===EQ.length-1 ? askSubmit() : goTo(state.qi+1); }
+function prev(){ goTo(state.qi-1); }
+function askSubmit(){
+  closeDrawer(true); const old=$('#modalWrap'); if(old) old.remove();
+  const done=answeredCount(), left=EQ.length-done;
+  const w=document.createElement('div'); w.id='modalWrap';
+  w.innerHTML=`<div class="scrim"></div><form class="modal card" role="alertdialog" aria-modal="true" aria-label="Submit your exam?"><h2>Submit your exam?</h2>
+    <p class="muted">${left?`You have answered ${done} of ${EQ.length} questions. ${left} ${left===1?'question is':'questions are'} still unanswered and will score zero. `:`You have answered all ${EQ.length} questions. `}After you submit you cannot change anything.</p>
+    <div class="btnrow"><button type="button" class="btn ghost" id="mNo">Cancel</button><button class="btn" type="submit">Submit exam</button></div></form>`;
+  document.body.appendChild(w); $('#mNo',w).focus();
+  const close=()=>w.remove();
+  $('#mNo',w).onclick=close; $('.scrim',w).onclick=close;
+  w.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
+  $('form',w).addEventListener('submit',e=>{e.preventDefault(); close(); finish();});
 }
-function finish(){ clearInterval(tick); if(!state.preview) recordAttempt(); state.screen='done'; render(); }
-// automatic marking: compare each answer with the bank's correct option
-function recordAttempt(){
-  const qs=EQ.map((q,i)=>({ok:state.answers[i]===q.a,t:state.times[i]||0,s:q.s,p:q.p}));
+// the question navigator: every question number, which are answered, and a way to jump to any of them
+function navHtml(){
+  return ES.map((sec,si)=>EQ.some(q=>q.s===si)?`<div class="navsec"><h3 class="h3">${esc(sec)}</h3><div class="navgrid">${EQ.map((q,k)=>q.s!==si?'':`<button type="button" class="navq${state.answers[k]!==undefined?' ans':''}${k===state.qi?' cur':''}" data-goto="${k}" aria-label="Question ${k+1}, ${state.answers[k]!==undefined?'answered':'not answered'}${k===state.qi?', current question':''}">${k+1}</button>`).join('')}</div></div>`:'').join('');
+}
+function paintNav(){ const b=$('#navBody'); if(!b) return; const done=answeredCount(); b.innerHTML=navHtml();
+  $('#navSum').innerHTML=`<div><span>Answered</span><b>${done}</b></div><div><span>Not answered</span><b>${EQ.length-done}</b></div><div><span>Questions</span><b>${EQ.length}</b></div>`; }
+function openNav(){
+  closeDrawer(true);
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Questions">
+    <div class="dhead"><div><h2>Questions</h2><span class="muted">Jump to any question. You can change answers until you submit.</span></div><button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div class="qm-sum" id="navSum"></div>
+    <div class="navkey"><span><i class="navq ans"></i>Answered</span><span><i class="navq"></i>Not answered</span><span><i class="navq cur"></i>You are here</span></div>
+    <div id="navBody"></div>
+    <button class="btn" id="navSubmit">${ic('check')} Submit exam</button></aside>`;
+  document.body.appendChild(wrap); paintNav();
+  $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  wrap.addEventListener('click',e=>{const g=e.target.closest('[data-goto]'); if(g) goTo(+g.dataset.goto);});
+  $('#navSubmit').onclick=askSubmit;
+}
+function finish(){ clearInterval(tick); closeDrawer(true); const m=$('#modalWrap'); if(m) m.remove(); leaveQuestion(); state.result=markAttempt(); if(!state.preview) recordAttempt(state.result); state.screen='done'; render(); }
+// automatic marking: compare each answer with the bank's correct option; an unanswered question scores zero
+function markAttempt(){
+  const qs=EQ.map((q,i)=>({ok:state.answers[i]===q.a,blank:state.answers[i]===undefined,t:state.times[i]||0,s:q.s,p:q.p}));
   const total=EQ.reduce((a,q)=>a+q.p,0), got=qs.reduce((a,q)=>a+(q.ok?q.p:0),0);
   const secPct=ES.map((_,s)=>{const m=qs.filter(q=>q.s===s),t=m.reduce((a,q)=>a+q.p,0);return t?Math.round(m.reduce((a,q)=>a+(q.ok?q.p:0),0)/t*100):null;});
   const names=ES.filter((_,s)=>secPct[s]!==null), pcts=secPct.filter(v=>v!==null);
-  const st={id:state.sid,real:true,done:true,score:total?Math.round(got/total*100):0,got,total,time:Math.max(1,Math.round((EXAM_SECONDS-state.left)/60)),
+  return {id:state.sid,real:true,done:true,score:total?Math.round(got/total*100):0,got,total,time:Math.max(1,Math.round((EXAM_SECONDS-state.left)/60)),
+    correct:qs.filter(q=>q.ok).length,blank:qs.filter(q=>q.blank).length,
     secNames:names,secPct:pcts,sec:SECTIONS.map(n=>{const k=names.indexOf(n);return k<0?null:pcts[k];}),qs,qmeta:qs.map(q=>({s:names.indexOf(ES[q.s]),p:q.p}))};
+}
+function recordAttempt(st){
   const old=STUDENTS.findIndex(x=>x.real&&x.id===st.id); if(old>=0) STUDENTS.splice(old,1);
   STUDENTS.unshift(st);
 }
 
 function renderDone(){
-  const answered=state.answers.filter(a=>a!==undefined).length, used=EXAM_SECONDS-state.left;
+  const answered=answeredCount(), used=EXAM_SECONDS-state.left, r=state.result, C=2*Math.PI*49, pass=r&&r.score>=60;
   app.innerHTML=`<section class="view done">
     <svg class="bigcheck" viewBox="0 0 120 120" role="img" aria-label="Submitted"><circle cx="60" cy="60" r="54"/><path d="M36 62l16 16 32-34"/></svg>
     <h1>Your exam is submitted</h1>
-    <p class="muted" style="margin:0;max-width:460px">Student ${state.sid}, you answered ${answered} of ${EQ.length} questions in ${fmt(used)}. Your answers are locked and were marked automatically. Open the Host view to see this attempt.</p>
+    <p class="muted" style="margin:0;max-width:460px">Student ${esc(state.sid)}, you answered ${answered} of ${EQ.length} questions in ${fmt(used)}. Your answers are saved and locked.${state.preview?'':' Open the Host view to see this attempt.'}</p>
+    ${r?`<div class="card instant"><h2>${ic('trophy')} Your result</h2>
+      <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${r.score} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-r.score/100)}"/></svg><b>${r.score}%</b></div>
+        <div class="instant-side"><span class="chip ${pass?'ok':'bad'}">${ic(pass?'check':'x')} ${pass?'Passed':'Not passed'} · pass mark 60%</span>
+          <strong class="instant-pts">${r.got} of ${r.total} points</strong>
+          <div class="tiers"><div>Correct<b>${r.correct}</b></div><div>Incorrect<b>${EQ.length-r.correct-r.blank}</b></div><div>Not answered<b>${r.blank}</b></div></div></div></div>
+      <div><h3 class="h3" style="margin-bottom:12px">By section</h3><div class="sbars">${r.secNames.map((n,i)=>`<div class="sbar"><span>${esc(n)}</span><div class="tr"><i style="--i:${i};width:${r.secPct[i]}%"></i></div><b>${r.secPct[i]}%</b></div>`).join('')}</div></div>
+      <p class="muted" style="font-size:13px;margin:0">The questions and correct answers are not shown here, because other students may still be writing.</p></div>`:''}
     <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center"><span class="chip ok">${ic('shield')} Saved securely</span><span class="chip neutral">${ic('lock')} Attempt closed</span></div>
     ${state.preview?`<span class="chip pts">${ic('eye')} Host preview: nothing was recorded</span><button class="btn" data-act="exitpreview">${ic('arrow','arrow')} Back to dashboard</button>`:`<button class="btn ghost" id="again">Restart the demo</button>`}</section>`;
   const ag=$('#again'); if(ag) ag.onclick=()=>{state.screen='login';render();};
@@ -212,6 +256,8 @@ function exitPreview(){ clearInterval(tick); Object.assign(state,{preview:false,
 app.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]'); if(!a) return;
   if(a.dataset.act==='next') next();
+  if(a.dataset.act==='prev') prev();
+  if(a.dataset.act==='nav') openNav();
   if(a.dataset.act==='exitpreview') exitPreview();
   if(a.dataset.act==='calc'){ state.calcOpen=!state.calcOpen; document.body.classList.toggle('calc-open',state.calcOpen); $$('[data-act=calc]').forEach(b=>b.setAttribute('aria-pressed',state.calcOpen)); }
 });
@@ -221,7 +267,10 @@ addEventListener('keydown',e=>{
   if(e.target.closest('#calc')||e.target.tagName==='INPUT'&&e.target.type!=='radio') return;
   const i='abcd'.indexOf(e.key.toLowerCase());
   if(i>=0&&e.key.length===1){selectOpt(i);e.preventDefault();}
+  else if($('#drawerWrap')||$('#modalWrap')) return;
   else if(e.key==='Enter'&&!e.target.closest('button')){next();e.preventDefault();}
+  else if(e.key==='ArrowRight'&&state.qi<EQ.length-1){next();e.preventDefault();}
+  else if(e.key==='ArrowLeft'){prev();e.preventDefault();}
 });
 
 /* ---------- calculator (no eval: a small recursive-descent parser) ---------- */
@@ -360,7 +409,7 @@ function renderDash(){
   $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
   $('#qualityBtn').onclick=openQuality; $('#qualityAll').onclick=openQuality;
-  $('table').addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);});
+  $$('table').forEach(t=>t.addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);}));
   replayCharts();
 }
 /* ---------- question by question metrics (sample numbers built from the current exam questions) ---------- */
@@ -431,7 +480,7 @@ function openDrawer(st){
     <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${st.score} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-st.score/100)}"/></svg><b>${st.score}%</b></div>
       <div style="display:flex;flex-direction:column;gap:8px"><span class="chip ${st.score>=60?'ok':'bad'}">${ic(st.score>=60?'check':'x')} ${st.score>=60?'Passed':'Below the 60% pass mark'}</span><span class="chip ok">${ic('trophy')} Strongest: ${esc(SN[hi])}</span><span class="chip bad">${ic('target')} Needs work: ${esc(SN[lo])}</span></div></div>
     <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">By section</h2><div class="sbars">${SN.map((n,i)=>`<div class="sbar"><span>${esc(n)}</span><div class="tr"><i style="--i:${i}" data-w="${SP[i]}"></i></div><b>${SP[i]}%</b></div>`).join('')}</div></div>
-    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">Question by question</h2><ol class="qlist">${st.qs.map((q,i)=>`<li style="--i:${i}"><span class="st ${q.ok?'ok':'bad'}">${ic(q.ok?'check':'x')}</span><span><strong>Q${i+1}</strong> · ${esc(SN[QM[i].s])} · ${QM[i].p} pt</span><span class="muted">${Math.floor(q.t/60)}m ${q.t%60}s</span></li>`).join('')}</ol></div>
+    <div><h2 style="font-size:15px;margin-bottom:12px;font-family:var(--font)">Question by question</h2><ol class="qlist">${st.qs.map((q,i)=>`<li style="--i:${i}"><span class="st ${q.ok?'ok':'bad'}">${ic(q.ok?'check':'x')}</span><span><strong>Q${i+1}</strong> · ${esc(SN[QM[i].s])} · ${QM[i].p} pt${q.blank?' · not answered':''}</span><span class="muted">${Math.floor(q.t/60)}m ${q.t%60}s</span></li>`).join('')}</ol></div>
     <button class="btn ghost" id="dDl">${ic('download')} Download this attempt</button></aside>`;
   document.body.appendChild(wrap);
   requestAnimationFrame(()=>requestAnimationFrame(()=>{$$('.sbar i',wrap).forEach(e=>e.style.width=e.dataset.w+'%');const fg=$('.fg',wrap);fg.style.strokeDashoffset=fg.dataset.off;}));
