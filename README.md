@@ -71,6 +71,8 @@ Known limits: a student ID is the only thing a student types, so a student who k
 
 ## Question bank CSV format
 
+The full rules, shared with the GitHub demo and the home practice version, are in [BANK_FORMAT.md](BANK_FORMAT.md).
+
 ```
 section,points,question,option_a,option_b,option_c,option_d,correct,image,outcome,explanation,practice
 Circuits,2,"What is $V$ when $I = 2$ A and $R = 5\,\Omega$?",5 V,10 V,2.5 V,7 V,B,fig1.png,LO1 Circuits,"$V = IR$",no
