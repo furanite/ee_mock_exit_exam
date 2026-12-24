@@ -15,6 +15,7 @@ const SECTIONS = ['Circuits','Electronics','Signals and Systems','Electromagneti
 const WEIGHTS = [25,25,20,15,15];
 const QUESTIONS = [
   {s:0,p:1,t:'Two 10 Ω resistors are connected in parallel. What is the equivalent resistance?',o:['20 Ω','10 Ω','5 Ω','2.5 Ω'],a:2},
+  {s:0,p:2,t:'In the circuit shown, what is the voltage across R2 (between a and b)?',o:['4 V','6 V','8 V','12 V'],a:2,img:'samples/divider.png'},
   {s:0,p:2,t:'A 10 Ω resistor, a 20 mH inductor and a 50 µF capacitor are connected in series across a 120 V, 60 Hz supply. What is the magnitude of the current drawn from the supply?',o:['1.85 A','2.58 A','3.96 A','12.0 A'],a:1},
   {s:1,p:1,t:'What is the approximate forward voltage drop of a conducting silicon diode?',o:['0.3 V','0.7 V','1.4 V','5 V'],a:1},
   {s:1,p:2,t:'An ideal inverting op-amp amplifier uses a 100 kΩ feedback resistor and a 10 kΩ input resistor. What is its voltage gain?',o:['−10','−0.1','+10','+11'],a:0},
@@ -29,9 +30,10 @@ const avail = (s, p) => BANK.filter(q => q.s === s && q.p === p).length;
 // blueprint: for each section, how many 1, 2 and 4 point questions the exam uses
 function defaultBP(half){ return ES.map((_, s) => [1, 2, 4].map(p => { const n = avail(s, p); return half ? Math.ceil(n / 2) : n; })); }
 // draw the exam: a random pick per section and point level, shuffled inside each section
+let builtinBank = true;
 function drawExam(){
   const out = [];
-  ES.forEach((_, s) => { let sec = []; [1, 2, 4].forEach((p, k) => { sec = sec.concat(shuffle(BANK.filter(q => q.s === s && q.p === p)).slice(0, BP[s][k])); }); out.push(...shuffle(sec)); });
+  ES.forEach((_, s) => { let sec = []; [1, 2, 4].forEach((p, k) => { let pool = shuffle(BANK.filter(q => q.s === s && q.p === p)); if (builtinBank) pool.sort((a, b) => !!b.img - !!a.img); /* demo only: the starter bank always shows its picture question */ sec = sec.concat(pool.slice(0, BP[s][k])); }); out.push(...shuffle(sec)); });
   EQ = out;
 }
 const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -142,12 +144,14 @@ function renderExam(){
   buildCalc(); paintQuestion(false); paintTimer();
 }
 
+// a question's optional picture: a file that ships with the demo, or one read from an uploaded ZIP (kept in this tab only)
+const figure=q=>q.img?`<img class="qimg" src="${esc(q.img)}" alt="Figure for this question">`:'';
 function paintQuestion(animate){
   const q=EQ[state.qi], card=$('#qcard'), mine=state.answers[state.qi]; if(!card) return;
   const fill=()=>{
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span><span class="sp"></span>
       <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button></div>
-    <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${esc(q.t)}</h1>
+    <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${esc(q.t)}</h1>${figure(q)}
     <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     <div class="qfoot"><button class="btn ghost" data-act="prev">${ic('arrow','flip')} Previous</button>
       <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span></span>
@@ -515,23 +519,83 @@ function parseCSV(text){
   row.push(cell); if(row.some(x=>x.trim()!=='')) rows.push(row);
   return rows;
 }
-function checkBank(text){
-  const rows=parseCSV(text), errs=[], qs=[], secs=[];
+const CSV_OPTIONAL=['image','outcome','explanation','practice'];
+const yes=v=>['yes','y','true','1','practice'].includes(String(v||'').trim().toLowerCase());
+// Same rules as the Raspberry Pi version: eight required columns, then any of image, outcome, explanation, practice.
+// `pics` maps picture file names (lower case) to their address, or is null when a plain CSV was uploaded.
+function checkBank(text,pics){
+  const rows=parseCSV(text), errs=[], qs=[], secs=[]; let practice=0;
   if(!rows.length) return {errs:['The file is empty.'],qs,secs};
-  const head=rows[0].map(h=>h.trim().toLowerCase());
-  if(head.join(',')!==CSV_HEAD) errs.push('Row 1: the header row must be exactly: '+CSV_HEAD);
+  const head=rows[0].map(h=>h.trim().toLowerCase()); while(head.length&&!head[head.length-1]) head.pop();
+  const extra=head.slice(8);
+  if(head.slice(0,8).join(',')!==CSV_HEAD||extra.some(c=>!CSV_OPTIONAL.includes(c))||new Set(extra).size!==extra.length)
+    return {errs:['Row 1: the header row must start with: '+CSV_HEAD+' and may then have any of: '+CSV_OPTIONAL.join(', ')+'.'],qs,secs};
   rows.slice(1).forEach((r,k)=>{ const n=k+2, c=r.map(x=>(x||'').trim());
-    if(c.length<8){errs.push(`Row ${n}: expected 8 columns, found ${c.length}.`);return;}
+    while(c.length>8&&c.length>head.length&&!c[c.length-1]) c.pop();
+    if(c.length<8||c.length>head.length){errs.push(`Row ${n}: expected ${head.length} columns, found ${c.length}.`);return;}
     const [sec,pts,t,a,b,cc,d,cor]=c; const p=Number(pts), ai='ABCD'.indexOf(cor.toUpperCase());
-    if(!sec){errs.push(`Row ${n}: section is empty.`);return;}
+    const opt={}; extra.forEach((h,i)=>opt[h]=c[8+i]||'');
+    if(!sec||sec.length>60){errs.push(`Row ${n}: section is empty or longer than 60 characters.`);return;}
     if(![1,2,4].includes(p)){errs.push(`Row ${n}: points must be 1, 2 or 4.`);return;}
     if(!t||[a,b,cc,d].some(x=>!x)){errs.push(`Row ${n}: the question and all four options are required.`);return;}
     if(cor.length!==1||ai<0){errs.push(`Row ${n}: correct must be A, B, C or D.`);return;}
-    if(t.length>1000||[a,b,cc,d].some(x=>x.length>300)){errs.push(`Row ${n}: text is too long.`);return;}
+    if(t.length>2000||[a,b,cc,d].some(x=>x.length>500)||(opt.explanation||'').length>2000||(opt.outcome||'').length>80){errs.push(`Row ${n}: text is too long.`);return;}
+    const q={p,t,o:[a,b,cc,d],a:ai};
+    if(opt.image){ const name=opt.image.split(/[\\/]/).pop().toLowerCase();
+      if(!pics){errs.push(`Row ${n}: this question names a picture (${opt.image}). Put the CSV and the pictures in one ZIP file and upload the ZIP.`);return;}
+      if(!pics[name]){errs.push(`Row ${n}: the picture ${opt.image} is not in the ZIP file.`);return;}
+      q.img=pics[name]; }
+    if(yes(opt.practice)){practice++;return;} // practice-only questions are never drawn for the exam
     let si=secs.indexOf(sec); if(si<0){secs.push(sec);si=secs.length-1;}
-    qs.push({s:si,p,t,o:[a,b,cc,d],a:ai}); });
-  if(qs.length>500) errs.push('A bank can hold at most 500 questions.');
-  return {errs,qs,secs};
+    q.s=si; qs.push(q); });
+  if(qs.length+practice>2000) errs.push('A bank can hold at most 2000 questions.');
+  return {errs,qs,secs,practice,pics:new Set(qs.filter(q=>q.img).map(q=>q.img)).size};
+}
+/* ---------- reading a ZIP (one CSV plus pictures) in the browser, no library ---------- */
+const PIC_TYPES=[[[0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A],'image/png'],[[0xFF,0xD8,0xFF],'image/jpeg'],[[0x47,0x49,0x46,0x38,0x37,0x61],'image/gif'],[[0x47,0x49,0x46,0x38,0x39,0x61],'image/gif']];
+function picType(u){
+  for(const [sig,mime] of PIC_TYPES) if(sig.every((b,i)=>u[i]===b)) return mime;
+  if(u.length>12&&String.fromCharCode(...u.slice(0,4))==='RIFF'&&String.fromCharCode(...u.slice(8,12))==='WEBP') return 'image/webp';
+  return null;
+}
+async function inflate(u){ const out=new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw')); return new Uint8Array(await new Response(out).arrayBuffer()); }
+async function unzip(buf){
+  const u=new Uint8Array(buf), dv=new DataView(buf); let e=-1;
+  for(let i=u.length-22;i>=Math.max(0,u.length-65558);i--) if(dv.getUint32(i,true)===0x06054b50){e=i;break;}
+  if(e<0) throw new Error('The ZIP file is damaged.');
+  const count=dv.getUint16(e+10,true); let o=dv.getUint32(e+16,true), total=0; const files=[];
+  if(count>2500) throw new Error('The ZIP file holds too many files.');
+  for(let k=0;k<count;k++){
+    if(o+46>u.length||dv.getUint32(o,true)!==0x02014b50) throw new Error('The ZIP file is damaged.');
+    const flags=dv.getUint16(o+8,true), method=dv.getUint16(o+10,true), csize=dv.getUint32(o+20,true), usize=dv.getUint32(o+24,true),
+      nl=dv.getUint16(o+28,true), xl=dv.getUint16(o+30,true), cl=dv.getUint16(o+32,true), lo=dv.getUint32(o+42,true);
+    const name=new TextDecoder(flags&0x800?'utf-8':'latin1').decode(u.subarray(o+46,o+46+nl)); o+=46+nl+xl+cl;
+    if(name.endsWith('/')||name.startsWith('__MACOSX/')||name.split('/').pop().startsWith('.')) continue;
+    if(flags&1) throw new Error('The ZIP file is protected with a password. Remove the password and try again.');
+    total+=usize; if(total>60*1024*1024) throw new Error('The ZIP file holds too much. Keep it under 60 MB unpacked.');
+    if(lo+30>u.length||dv.getUint32(lo,true)!==0x04034b50) throw new Error('The ZIP file is damaged.');
+    const start=lo+30+dv.getUint16(lo+26,true)+dv.getUint16(lo+28,true), raw=u.subarray(start,start+csize);
+    if(method!==0&&method!==8) throw new Error(`The file ${name} in the ZIP uses a kind of compression this page cannot read.`);
+    files.push({name,read:()=>method===0?Promise.resolve(raw):inflate(raw)});
+  }
+  return files;
+}
+let bankUrls=[];
+// returns the same result shape as checkBank; pictures become addresses that live only in this browser tab
+async function readBankZip(buf){
+  const fail=m=>({errs:[m],qs:[],secs:[]}), made=[];
+  if(!('DecompressionStream' in window)) return fail('This browser is too old to read ZIP files. Use a current Chrome, Edge, Firefox or Safari.');
+  try{
+    const files=await unzip(buf), csvs=files.filter(f=>/\.csv$/i.test(f.name));
+    if(csvs.length!==1) return fail(`The ZIP file must hold exactly one CSV file; this one holds ${csvs.length}.`);
+    const text=new TextDecoder('utf-8').decode(await csvs[0].read()), pics={}, errs=[], low=text.toLowerCase();
+    for(const f of files){ if(f===csvs[0]) continue; const base=f.name.split('/').pop().toLowerCase(), data=await f.read(), mime=picType(data);
+      if(!low.includes(base)) continue; // files the CSV does not name are ignored, as on the Pi
+      if(!mime){ errs.push(`The picture ${f.name} is not a PNG, JPEG, GIF or WebP image.`); continue; }
+      if(data.length>2*1024*1024){ errs.push(`The picture ${f.name} is larger than 2 MB.`); continue; }
+      const url=URL.createObjectURL(new Blob([data],{type:mime})); made.push(url); pics[base]=url; }
+    const res=checkBank(text,pics); res.errs=errs.concat(res.errs); res.urls=made; return res;
+  }catch(err){ made.forEach(x=>URL.revokeObjectURL(x)); return fail(/ZIP/.test(err.message)?err.message:'The ZIP file is damaged.'); }
 }
 let pending=null;
 function openBank(){
@@ -541,10 +605,12 @@ function openBank(){
     <div class="dhead"><div><h2>Question bank</h2><span class="muted">Upload the questions before the exam starts. The bank locks once the first student signs in.</span></div>
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
     <div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel and Google Sheets can both save as CSV.</p>
-      <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button></div>
+      <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button>
+      <p class="muted" style="margin:12px 0 0;font-size:14px"><strong>Pictures are optional.</strong> To give a question a picture, add a column called <code>image</code> after <code>correct</code> and write the picture's file name in it, for example <code>fig1.png</code>. Then put the CSV and the pictures together in one ZIP file and upload the ZIP. PNG, JPEG, GIF and WebP pictures work, up to 2 MB each.</p></div>
     <div><h3 class="h3">2. Upload it</h3>
-      <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong> or drop it here</span></label>
-      <button class="linkbtn" id="useSample">${ic('bolt')} Try it with a sample file</button></div>
+      <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,.zip,text/csv,application/zip">${ic('upload')}<span><strong>Choose a CSV file, or a ZIP with pictures,</strong> or drop it here</span></label>
+      <button class="linkbtn" id="useSample">${ic('bolt')} Try it with a sample file that has pictures</button>
+      <a class="linkbtn" href="samples/sample-bank.zip" download>${ic('download')} Download the sample ZIP</a></div>
     <div id="bankOut" aria-live="polite"></div></aside>`;
   document.body.appendChild(wrap);
   $('#tpl').textContent=CSV_HEAD+'\nCircuits,2,"Question text",Option A,Option B,Option C,Option D,B';
@@ -553,13 +619,18 @@ function openBank(){
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
   $('#copyTpl').onclick=()=>navigator.clipboard.writeText(CSV_HEAD).then(()=>toast(`${ic('check')} Header row copied.`),()=>toast('Copy was blocked. Select the text above and copy it.'));
   const take=(name,text)=>showBank(name,checkBank(text));
-  const read=f=>{ if(!f) return; if(f.size>2e6){showBank(f.name,{errs:['The file is larger than 2 MB.'],qs:[],secs:[]});return;} const r=new FileReader(); r.onload=()=>take(f.name,String(r.result)); r.readAsText(f); };
+  const bad=(n,m)=>showBank(n,{errs:[m],qs:[],secs:[]});
+  const takeZip=async(name,buf)=>{ const o=$('#bankOut'); if(o) o.innerHTML='<p class="muted">Reading the ZIP file…</p>'; showBank(name,await readBankZip(buf)); };
+  const read=f=>{ if(!f) return; const zip=/\.zip$/i.test(f.name);
+    if(zip){ if(f.size>30*1024*1024) return bad(f.name,'The ZIP file is larger than 30 MB.'); f.arrayBuffer().then(b=>takeZip(f.name,b),()=>bad(f.name,'The file could not be read.')); return; }
+    if(f.size>2e6) return bad(f.name,'The file is larger than 2 MB.');
+    const r=new FileReader(); r.onload=()=>take(f.name,String(r.result)); r.readAsText(f); };
   $('#bankFile').onchange=e=>read(e.target.files[0]);
   const drop=$('#drop');
   ['dragover','dragenter'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over');}));
   ['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('over');}));
   drop.addEventListener('drop',e=>read(e.dataTransfer.files[0]));
-  $('#useSample').onclick=()=>take('sample-questions.csv',CSV_SAMPLE);
+  $('#useSample').onclick=()=>fetch('samples/sample-bank.zip').then(r=>{if(!r.ok) throw 0; return r.arrayBuffer();}).then(b=>takeZip('sample-bank.zip',b)).catch(()=>take('sample-questions.csv',CSV_SAMPLE));
 }
 function showBank(name,res){
   const out=$('#bankOut'); if(!out) return;
@@ -568,10 +639,13 @@ function showBank(name,res){
     return `<tr><td>${esc(s)}</td><td>${n(1)}</td><td>${n(2)}</td><td>${n(4)}</td><td><b>${pts}</b></td><td><span class="mini"><i style="width:${total?pts/total*100:0}%"></i></span>${total?Math.round(pts/total*100):0}%</td></tr>`;}).join('');
   out.innerHTML=`<h3 class="h3">3. Check and confirm</h3>
     <div class="bankres"><span class="chip ${ok?'ok':'bad'}">${ic(ok?'check':'x')} ${ok?`${res.qs.length} questions read from ${esc(name)}`:`${esc(name)} needs fixing`}</span>
+    ${ok&&res.pics?`<span class="chip neutral">${ic('eye')} ${res.pics} ${res.pics===1?'picture':'pictures'} on ${res.qs.filter(q=>q.img).length} ${res.qs.filter(q=>q.img).length===1?'question':'questions'}</span>`:''}
+    ${ok&&res.practice?`<span class="chip neutral">${res.practice} practice-only ${res.practice===1?'question':'questions'} left out of the exam</span>`:''}
+    ${ok&&res.pics?`<div class="picstrip">${[...new Set(res.qs.filter(q=>q.img).map(q=>q.img))].slice(0,6).map(u=>`<img src="${esc(u)}" alt="Picture from the uploaded file">`).join('')}</div>`:''}
     ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
     ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
-  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ BANK=res.qs; ES=res.secs; BP=defaultBP(false); closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. Set how many to use in Exam settings.`); };
+  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. Set how many to use in Exam settings.`); };
 }
 
 /* ---------- exam settings: how many questions of each point level per section ---------- */
