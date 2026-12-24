@@ -20,7 +20,7 @@ export function symbolFont(s) {
   return [...s].map(c => { const n = c.charCodeAt(0); const k = n >= 0xF000 && n <= 0xF0FF ? String.fromCharCode(n - 0xF000) : c; return SYMBOL[k] || (n >= 0xF000 && n <= 0xF0FF && n - 0xF000 < 0x7F ? k : c); }).join('');
 }
 // A private-use character in the source would be mistaken for a picture; show it as unreadable instead.
-export const guard = s => s.replace(/[\uE000-\uEFFF]/g, '\uFFFD').replace(/[\u200B\u200C\u200D\u2060\uFEFF\u00AD]/g, '').replace(/[\u00A0\u2000-\u200A\u202F\u205F]/g, ' ').replace(/\$/g, '\\$');
+export const guard = s => s.replace(/[\uF020-\uF0FF]/g, c => { const m = symbolFont(c); return m === c ? '\uFFFD' : m; }).replace(/[\uE000-\uEFFF]/g, '\uFFFD').replace(/[\u200B\u200C\u200D\u2060\uFEFF\u00AD]/g, '').replace(/[\u00A0\u2000-\u200A\u202F\u205F]/g, ' ').replace(/\$/g, '\\$');
 
 const TEX = { 'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'δ': 'delta', 'ε': 'varepsilon', 'ϵ': 'epsilon', 'ζ': 'zeta', 'η': 'eta', 'θ': 'theta', 'κ': 'kappa', 'λ': 'lambda', 'μ': 'mu', 'µ': 'mu', 'ν': 'nu', 'ξ': 'xi', 'π': 'pi', 'ρ': 'rho', 'σ': 'sigma', 'τ': 'tau', 'φ': 'varphi', 'ϕ': 'phi', 'χ': 'chi', 'ψ': 'psi', 'ω': 'omega', 'Γ': 'Gamma', 'Δ': 'Delta', 'Θ': 'Theta', 'Λ': 'Lambda', 'Π': 'Pi', 'Σ': 'Sigma', 'Φ': 'Phi', 'Ψ': 'Psi', 'Ω': 'Omega', '×': 'times', '·': 'cdot', '⋅': 'cdot', '∙': 'cdot', '∞': 'infty', '≤': 'le', '≥': 'ge', '≠': 'ne', '≈': 'approx', '±': 'pm', '∂': 'partial', '∇': 'nabla', '→': 'to', '⇒': 'Rightarrow', '⟺': 'Leftrightarrow', '∫': 'int', '∬': 'iint', '∭': 'iiint', '∮': 'oint', '∑': 'sum', '∏': 'prod', '∠': 'angle', '⊕': 'oplus', '∈': 'in', '÷': 'div', '√': 'surd', '∝': 'propto', '⋯': 'cdots', '…': 'ldots', '∗': 'ast', '∘': 'circ' };
 export function tex(s) {

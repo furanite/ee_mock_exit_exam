@@ -3,10 +3,13 @@ import { createWorker } from 'tesseract.js';
 import { mk, guard } from './text.js';
 let worker = null;
 const b64 = id => Uint8Array.from(atob(document.getElementById(id).textContent.trim()), c => c.charCodeAt(0));
-const blob = id => URL.createObjectURL(new Blob([b64(id)], { type: 'text/javascript' }));
+// Offline copy: the engine and its English data are embedded in the page. Hosted copy: they are separate files beside the page,
+// fetched from the same site only when a scanned page turns up.
 async function start() {
-  const data = b64('ocr-lang');
-  return createWorker([{ code: 'eng', data }], 1, { workerPath: blob('ocr-worker'), corePath: 'embedded.js', workerBlobURL: false, cacheMethod: 'none', gzip: true, legacyCore: false, legacyLang: false });
+  const here = document.getElementById('ocr-worker');
+  const data = here ? b64('ocr-lang') : new Uint8Array(await (await fetch(new URL('ocr/eng.dat', location.href))).arrayBuffer());
+  const workerPath = here ? URL.createObjectURL(new Blob([b64('ocr-worker')], { type: 'text/javascript' })) : new URL('ocr/worker.js', location.href).href;
+  return createWorker([{ code: 'eng', data }], 1, { workerPath, corePath: 'embedded.js', workerBlobURL: false, cacheMethod: 'none', gzip: true, legacyCore: false, legacyLang: false });
 }
 // "(a" is often read as @, "(c" as © and so on. When a line holds a run of such marks, put the letters back in order.
 export function fixLabels(t, expect) {
@@ -50,6 +53,7 @@ export async function ocrPage(canvas, page) {
       if (chap) t = t.replace(new RegExp('^' + chap + '[.,:;]?\\s?(\\d{1,2})\\s*(?=[A-Z(])'), chap + '.$1 ');
       t = t.replace(/^(\d{1,2}\.\d{1,2})(?=[A-Z])/, '$1 ').replace(/^(\d{1,2}\.\d{1,2} )(In|An|At|A)(the|electric|node)/, '$1$2 $3');
       if (/^\d{1,2}\.\d{1,2}\s/.test(t)) expect = 0;
+      t = t.replace(/(\d\s?[kKMmµ]?)Q(?![A-Za-z])/g, '$1Ω');   // the engine reads Ω after a number as Q
       [t, expect] = fixLabels(t, expect); if (expect > 7) expect = 0;
     }
     const o = mk(guard(t), 0, { page, para: true, key: !!a || (prev && prev.key && t.startsWith('Answers')), full: l.bbox.x1 - l.bbox.x0 > l.wide * .85, gap: !!prev && col(l) === prev.c && l.bbox.y0 - prev.y1 > (l.bbox.y1 - l.bbox.y0) * 1.2 });

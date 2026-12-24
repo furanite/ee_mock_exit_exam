@@ -20,3 +20,18 @@ const html = page.replace('/*KATEX*/', () => css).replace('<!--EMBED-->', () => 
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync(test ? 'dist/test.html' : 'dist/question-extractor.html', html);
 console.log((html.length / 1e6).toFixed(1) + ' MB');
+
+// The hosted copy (GitHub Pages): a small page plus separate files, so it opens quickly and the browser can cache it.
+// Its content-security rule lets the page talk to its own site only, so a question paper cannot be sent anywhere.
+if (!test) {
+  const out = '../../docs/question-extractor';
+  fs.mkdirSync(out + '/ocr', { recursive: true });
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'">`;
+  fs.writeFileSync(out + '/index.html', page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + csp + '<meta name="robots" content="noindex">').replace('<style>/*KATEX*/</style>', '<link rel="stylesheet" href="katex.css">').replace('<!--EMBED-->\n', '').replace('<script>/*APP*/</script>', '<script src="app.js"></script>'));
+  fs.writeFileSync(out + '/katex.css', css);
+  fs.writeFileSync(out + '/app.js', r.outputFiles[0].text);
+  fs.writeFileSync(out + '/ocr/worker.js', ocrWorker());
+  fs.copyFileSync('node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', out + '/ocr/eng.dat');
+  fs.copyFileSync('dist/question-extractor.html', out + '/question-extractor-offline.html');
+  console.log('hosted copy written to docs/question-extractor');
+}

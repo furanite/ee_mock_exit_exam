@@ -47,7 +47,7 @@ function explode(line, next) {
   const inlineAns = /(?:\s|^)(?=(?:Correct\s+)?(?:Answer|Ans)\s*[:.]\s*[(\[]?[A-Ha-h]\b)/i.exec(rest.t);
   let tail = null;
   if (inlineAns && inlineAns.index > 0) { tail = cut(rest, inlineAns.index); rest = cut(rest, 0, inlineAns.index); }
-  const marks = []; const re = /(^|\s|\$|(?<=[.;,?:]))([(\[]?)([A-Ha-h])([).\]])(?=\s|\S)/g;
+  const marks = []; const re = /(^|\s|\$|(?<=[.;,?:)]))([(\[]?)([A-Ha-h])([).\]])(?=\s|\S)/g;
   for (let m; (m = re.exec(rest.t));) {
     const s = m.index + m[1].length; if (m[1] === '$') continue;
     const after = rest.t.slice(s + m[0].length - m[1].length);
@@ -84,6 +84,7 @@ function tidy(lines) { // bullets before labels, equations that swallowed a labe
   const add = l => {
     if (!l.t.trim()) { gap = true; return; }
     l = cut(l, 0); let m;
+    if ((m = /^[\uFFFD▪●○■□◦·‣⁃∙➢➤✦]\s+(?=\S)/.exec(l.t))) l = { ...l, t: '• ' + l.t.slice(m[0].length), f: [0, 0, ...l.f.slice(m[0].length)] };   // list bullets drawn with a symbol font
     if ((m = /^[•◦▪·o\-–]\s+(?=[(\[]?[A-Ha-h][).:\]]\s*\S|Q?\d+[.)]\s)/.exec(l.t))) l = { ...l, ...pick(cut(l, m[0].length)) };
     const swap = (n, pre) => { l = { ...l, t: pre + l.t.slice(n), f: [...new Array(pre.length).fill(l.f[0] || 0), ...l.f.slice(n)] }; };
     if ((m = /^\$(?:\\ |\s)*([(\[]?[a-hA-H])(\$?)([).])(?:\\ |\s)*/.exec(l.t))) swap(m[0].length, m[1] + m[3] + ' ' + (m[2] ? '' : '$'));   // $a) x$  or  $a$) x
@@ -150,6 +151,10 @@ export function parse({ lines, kind }) {
     const kr = keyRow(t, keyMode) || (vertical() >= 3 ? keyRow(t, true) : null);
     if (kr && !(q && st === 'q' && !q.stem.length)) { applyKey(kr); keyMode = true; q = null; st = ''; lastNum = 0; continue; }
     if (/^(the\s+)?(correct\s+)?(answers?|answer\s*key|key|solutions?)\s*:?$/i.test(t) && !matchOpt(L[i + 1] || mk('')) && keyRow((L[i + 1] || mk('')).t, true)) { keyMode = true; q = null; st = ''; continue; }
+    { // an answer table flattened by a PDF: a row of question numbers, then a row of letters
+      const nums = t.trim().split(/\s+/), lets = ((L[i + 1] || mk('')).t || '').trim().split(/\s+/);
+      if (nums.length >= 3 && nums.length === lets.length && nums.every(x => /^\d{1,3}$/.test(x)) && lets.every(x => /^[A-Ha-h]$/.test(x))) { applyKey(nums.map((x, k) => [x, [L2I(lets[k])]])); i++; q = null; st = ''; lastNum = 0; continue; }
+    }
     keyMode = false;
 
     const o = matchOpt(l);
@@ -255,7 +260,7 @@ export function parse({ lines, kind }) {
   }
 
   /* ---------- assemble ---------- */
-  const join = ls => { let s = ''; ls.forEach((l, i) => { const t = l.t.trim(); if (!t) return; s += s ? ((kind === 'docx' && (/[:.?!;]$/.test(s) || /^([•\-–]|\(?[ivx\d]+[).])\s/.test(t))) || l.tab ? '\n' : ' ') + t : t; }); return s; };
+  const join = ls => { let s = ''; ls.forEach((l, i) => { const t = l.t.trim(); if (!t) return; if (kind !== 'docx' && /[A-Za-z]-$/.test(s) && /^[a-z]/.test(t)) { s += t; return; }   /* a compound word broken at the end of a PDF line */ s += s ? ((kind === 'docx' && (/[:.?!;]$/.test(s) || /^([•\-–]|\(?[ivx\d]+[).])\s/.test(t))) || l.tab ? '\n' : ' ') + t : t; }); return s; };
   const symOnly = l => hasImg(l.t) && !stripImgs(l.t).trim();
   const out = qs.map((x, idx) => {
     const figs = [], ids = l => (l.t.match(IMG_RE) || []).map(imgId), mid = l => l.at !== undefined && l.at < x.opts.length;

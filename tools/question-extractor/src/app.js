@@ -31,7 +31,10 @@ async function readFiles(list) {
       const f = addFile(file.name, r, bytes, base);
       if (!r.questions.length) ui.msg = `No questions were found in ${file.name}. The tool looks for numbered questions followed by options labelled A, B, C, D.`;
       if (!ui.cur) { const first = S.qs.find(q => q.file === f.id); ui.cur = first ? first.id : null; }
-    } catch (e) { console.error(e); ui.msg = `${file.name} could not be read. ${e.message || e}`; }
+    } catch (e) {
+      console.error(e); const m = String(e.message || e);
+      ui.msg = `${file.name} could not be read. ` + (!file.size ? 'The file is empty.' : /password/i.test(m) || e.name === 'PasswordException' ? 'It is protected by a password. Save a copy without the password and add that.' : /zip|central directory/i.test(m) ? 'The file is damaged or incomplete. Open it in Word, save it again and add the new file.' : /PDF|XRef|stream/i.test(m) && !/Word/.test(m) ? 'This PDF is damaged and cannot be opened. Try saving or printing it to a new PDF.' : m);
+    }
   }
   ui.busy = ''; draw();
 }
@@ -66,6 +69,7 @@ const home = () => `<div class="home"><h1>Question extractor</h1><p class="lead"
   <div class="drop" id="drop"><b>Drop Word (.docx) or PDF files here</b><span>or</span><button id="add" class="main">Choose files</button><input type="file" id="pick" multiple accept=".docx,.pdf,.json" hidden></div>
   ${ui.msg ? `<div class="bar note">${esc(ui.msg)}</div>` : ''}
   <ol class="how"><li><b>Add the files.</b> The tool finds each question, its options, the marked answer, the explanation and the pictures.</li><li><b>Go through what it flags.</b> Anything it is not sure about is marked, with the original shown beside it. Nothing is guessed silently.</li><li><b>Download the exam app file.</b> Only questions that passed every check go in. Upload it on the host screen of the exam app.</li></ol>
+  ${location.protocol === 'file:' ? '' : `<p class="fine"><b>Your files stay on this computer.</b> This page reads them inside your browser and is not able to send them anywhere. To use it with no internet at all, <a href="question-extractor-offline.html" download>download the offline copy</a> and open it by double-clicking.</p>`}
   <p class="fine">Use the Word file when you have both Word and PDF: it keeps bold text, formulas and pictures exactly. Scanned pages are read by text recognition, which is only a first draft. The tool checks the form of a question, not whether the marked answer is academically right.</p></div>`;
 function fileCard(f) {
   const qs = S.qs.filter(q => q.file === f.id), c = counts(qs), sym = symbols(f);
@@ -148,6 +152,8 @@ function bind() {
     ui.busy = 'Building the exam app file'; draw(); let r; try { r = await examZip(); } catch (e) { console.error(e); ui.busy = ''; ui.msg = 'The file could not be built: ' + (e.message || e); return draw(); } download(r.blob, 'exam-question-bank.zip'); ui.busy = ''; ui.msg = `Saved exam-question-bank.zip with ${r.count} questions and ${r.pics} pictures. On the exam app's host screen, upload this ZIP as the question bank.`; draw();
   };
   const row = $('.row.on'); if (row) row.scrollIntoView({ block: 'nearest' });
+  const grow = t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };   // show the whole text of each field
+  document.querySelectorAll('.form textarea').forEach(t => { grow(t); t.addEventListener('input', () => grow(t)); });
   if (!q) return;
   const edit = fn => { fn(); q.touched = true; };
   const soft = () => { const st = status(q), r = $('.row.on'); if (r) r.className = `row ${st} on`; };   // while typing, do not rebuild the form

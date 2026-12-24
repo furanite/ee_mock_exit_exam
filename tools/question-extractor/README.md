@@ -4,6 +4,13 @@ Turns Word and PDF question papers into a question bank for the EE mock exit exa
 
 It is one file: [`dist/question-extractor.html`](dist/question-extractor.html). Download it, double-click it, and it opens in your browser (Chrome or Edge). It needs no installation and no internet, and no file leaves the computer.
 
+There are two copies of the same tool:
+
+- **Offline copy:** `dist/question-extractor.html`, one file with everything inside it.
+- **Hosted copy:** `docs/question-extractor/`, served by GitHub Pages with the demo. It is a small page plus separate files, so it opens quickly. Its content-security rule allows the page to talk to its own site only, so it cannot send a question paper anywhere. It also offers the offline copy as a download.
+
+`npm run build` writes both.
+
 ## How to use it
 
 1. **Add the files.** Drop Word (`.docx`) or PDF files on the page. You can add several, one per subject.
@@ -48,7 +55,7 @@ Use the Word file when you have both Word and PDF. A PDF loses automatic numberi
 ```
 npm install
 npm test          # parser checks on made-up papers
-npm run build     # writes dist/question-extractor.html
+npm run build     # writes dist/question-extractor.html and docs/question-extractor/
 ```
 
 - `src/docx.js` reads the Word XML directly (runs, automatic numbering, equations, pictures).
