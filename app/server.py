@@ -247,6 +247,15 @@ class Handler(BaseHTTPRequestHandler):
         data = self._json_body()
         self._json(200, self.app.exam.student_answer(self._cookie("sx"), data.get("n"), data.get("choice")))
 
+    def _post_student_goto(self):
+        self._json(200, self.app.exam.student_goto(self._cookie("sx"), self._json_body().get("n")))
+
+    def _post_student_submit(self):
+        self._json(200, self.app.exam.student_submit(self._cookie("sx")))
+
+    def _post_student_ping(self):
+        self._json(200, self.app.exam.student_ping(self._cookie("sx"), self._json_body().get("away") is True))
+
     def _post_student_event(self):
         self.app.exam.student_event(self._cookie("sx"), self._json_body().get("type"))
         self._json(200, {"ok": True})
@@ -316,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
     def _get_host_overview(self):
         self._require_host(False)
         self._json(200, self.app.exam.overview())
+
+    def _get_host_live(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.live())
 
     def _get_host_attempt(self, raw_id):
         self._require_host(False)

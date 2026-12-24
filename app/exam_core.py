@@ -23,6 +23,8 @@ CSV_HEADER = ["section", "points", "question", "option_a", "option_b", "option_c
 CSV_OPTIONAL = ["image", "outcome", "explanation", "practice"]
 RELEASE_LEVELS = ("none", "summary", "review")
 EVENT_TYPES = ("left_window", "returned", "fullscreen_exit", "copy", "paste")
+STUCK_AFTER = 240           # seconds on one question before live monitoring marks a student as stuck
+DISCONNECTED_AFTER = 20     # seconds without a check-in from the exam page before a student shows as disconnected
 IMAGE_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
 MAX_IMAGE = 2 * 1024 * 1024
 MAX_ZIP_UNPACKED = 60 * 1024 * 1024
@@ -46,7 +48,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   duration_min INTEGER NOT NULL, pass_mark INTEGER NOT NULL, theme TEXT NOT NULL, blueprint TEXT NOT NULL,
   shuffle INTEGER NOT NULL DEFAULT 1, instructions TEXT NOT NULL DEFAULT '', formula_text TEXT NOT NULL DEFAULT '',
   release TEXT NOT NULL DEFAULT 'none' CHECK (release IN ('none','summary','review')), practice_open INTEGER NOT NULL DEFAULT 0,
-  same_set INTEGER NOT NULL DEFAULT 1, shuffle_order INTEGER NOT NULL DEFAULT 1, fixed_draw TEXT NOT NULL DEFAULT '');
+  same_set INTEGER NOT NULL DEFAULT 1, shuffle_order INTEGER NOT NULL DEFAULT 1, fixed_draw TEXT NOT NULL DEFAULT '',
+  instant_results INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id),
   section TEXT NOT NULL, points INTEGER NOT NULL CHECK (points IN (1,2,4)), text TEXT NOT NULL,
@@ -66,7 +69,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   result_code TEXT NOT NULL DEFAULT '', extra_seconds INTEGER NOT NULL DEFAULT 0, UNIQUE (session_id, student_id));
 CREATE TABLE IF NOT EXISTS attempt_questions (
   attempt_id INTEGER NOT NULL REFERENCES attempts(id), pos INTEGER NOT NULL,
-  question_id INTEGER NOT NULL REFERENCES questions(id), perm TEXT NOT NULL DEFAULT '0123', PRIMARY KEY (attempt_id, pos));
+  question_id INTEGER NOT NULL REFERENCES questions(id), perm TEXT NOT NULL DEFAULT '0123', seconds REAL NOT NULL DEFAULT 0, PRIMARY KEY (attempt_id, pos));
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, attempt_id INTEGER NOT NULL REFERENCES attempts(id), at REAL NOT NULL, type TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS practice_answers (
@@ -81,10 +84,19 @@ CREATE TABLE IF NOT EXISTS answers (
 CREATE TABLE IF NOT EXISTS host_sessions (token_hash TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 
--- Attempts are a permanent record: nothing here can be edited or removed once written.
-CREATE TRIGGER IF NOT EXISTS answers_no_update BEFORE UPDATE ON answers BEGIN SELECT RAISE(ABORT, 'answers are read-only'); END;
-CREATE TRIGGER IF NOT EXISTS answers_no_delete BEFORE DELETE ON answers BEGIN SELECT RAISE(ABORT, 'answers are read-only'); END;
-CREATE TRIGGER IF NOT EXISTS aq_no_update BEFORE UPDATE ON attempt_questions BEGIN SELECT RAISE(ABORT, 'attempt questions are read-only'); END;
+-- While a student is still writing they may change their own answers. The moment an attempt is submitted it
+-- becomes a permanent record: nothing here can be edited or removed, even by code inside the app.
+CREATE TRIGGER IF NOT EXISTS answers_frozen_update BEFORE UPDATE ON answers
+  WHEN (SELECT status FROM attempts WHERE id = OLD.attempt_id) <> 'active' OR NEW.attempt_id <> OLD.attempt_id OR NEW.pos <> OLD.pos
+  BEGIN SELECT RAISE(ABORT, 'answers are read-only'); END;
+CREATE TRIGGER IF NOT EXISTS answers_frozen_delete BEFORE DELETE ON answers
+  WHEN (SELECT status FROM attempts WHERE id = OLD.attempt_id) <> 'active'
+  BEGIN SELECT RAISE(ABORT, 'answers are read-only'); END;
+-- which questions a student got, and in which order, never changes; only the time spent on each is added up while they write
+CREATE TRIGGER IF NOT EXISTS aq_frozen_update BEFORE UPDATE ON attempt_questions
+  WHEN (SELECT status FROM attempts WHERE id = OLD.attempt_id) <> 'active' OR NEW.attempt_id <> OLD.attempt_id OR NEW.pos <> OLD.pos
+       OR NEW.question_id <> OLD.question_id OR NEW.perm <> OLD.perm
+  BEGIN SELECT RAISE(ABORT, 'attempt questions are read-only'); END;
 CREATE TRIGGER IF NOT EXISTS aq_no_delete BEFORE DELETE ON attempt_questions BEGIN SELECT RAISE(ABORT, 'attempt questions are read-only'); END;
 CREATE TRIGGER IF NOT EXISTS attempts_no_delete BEFORE DELETE ON attempts BEGIN SELECT RAISE(ABORT, 'attempts are read-only'); END;
 CREATE TRIGGER IF NOT EXISTS attempts_frozen BEFORE UPDATE ON attempts WHEN OLD.status = 'submitted'
@@ -288,6 +300,8 @@ class Exam:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
+        self.presence = {}      # attempt id -> {"seen": time, "away": bool}; live monitoring only, never stored
         try:
             os.chmod(os.path.join(self.data_dir, "exam.sqlite3"), 0o600)
         except OSError:
@@ -583,6 +597,10 @@ class Exam:
                 if not isinstance(data["practice_open"], bool):
                     raise ExamError("Invalid settings.")
                 self.db.execute("UPDATE sessions SET practice_open=? WHERE id=?", (int(data["practice_open"]), sess["id"]))
+            if "instant_results" in data:
+                if not isinstance(data["instant_results"], bool):
+                    raise ExamError("Invalid settings.")
+                self.db.execute("UPDATE sessions SET instant_results=? WHERE id=?", (int(data["instant_results"]), sess["id"]))
             locked = [k for k in ("name", "duration_min", "pass_mark", "blueprint", "shuffle", "same_set", "shuffle_order", "instructions", "formula_text") if k in data]
             if locked:
                 self._require_draft(sess, "Exam settings")
@@ -642,7 +660,8 @@ class Exam:
             if sess["status"] != "open":
                 raise ExamError("The exam is not open.", 409)
             now = time.time()
-            self.db.execute("UPDATE attempts SET status='submitted', submitted_at=MIN(?, deadline) WHERE session_id=? AND status='active'", (now, sess["id"]))
+            for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
+                self._submit(row, min(now, row["deadline"]))
             self.db.execute("UPDATE sessions SET status='closed' WHERE id=?", (sess["id"],))
             self.audit("host", "exam_closed", sess["name"])
 
@@ -656,6 +675,7 @@ class Exam:
                 raise ExamError("Close the current exam before starting a new session.", 409)
             new_id = self._new_session_row(name, old["duration_min"], old["pass_mark"], old["theme"], json.loads(old["blueprint"]),
                                            old["shuffle"], old["instructions"], old["formula_text"], old["practice_open"], old["same_set"], old["shuffle_order"])
+            self.db.execute("UPDATE sessions SET instant_results=? WHERE id=?", (old["instant_results"], new_id))
             self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) "
                             "SELECT ?, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
             self.db.execute("INSERT INTO images (session_id, name, mime, data) SELECT ?, name, mime, data FROM images WHERE session_id=?", (new_id, old["id"]))
@@ -712,6 +732,16 @@ class Exam:
     def _formulas(self, sess):
         image = self._image_id(sess["id"], FORMULA_IMAGE)
         return {"text": sess["formula_text"], "image": image} if sess["formula_text"] or image else None
+
+    def _migrate(self):
+        """Bring a database made by an older version up to date."""
+        def add(table, column, ddl):
+            if column not in [r["name"] for r in self.db.execute("PRAGMA table_info(%s)" % table)]:
+                self.db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, ddl))
+        add("sessions", "instant_results", "INTEGER NOT NULL DEFAULT 1")
+        add("attempt_questions", "seconds", "REAL NOT NULL DEFAULT 0")
+        for old in ("answers_no_update", "answers_no_delete", "aq_no_update"):     # replaced by the *_frozen_* triggers
+            self.db.execute("DROP TRIGGER IF EXISTS %s" % old)
 
     # ---------- student flow ----------
     def public_info(self):
@@ -798,14 +828,28 @@ class Exam:
             row = self._attempt_by_token(token)
             if row["status"] != "active":
                 return
+            self._seen(row, {"left_window": True, "returned": False}.get(kind))
             if self.db.execute("SELECT COUNT(*) n FROM events WHERE attempt_id=?", (row["id"],)).fetchone()["n"] < 400:
                 self.db.execute("INSERT INTO events (attempt_id, at, type) VALUES (?,?,?)", (row["id"], time.time(), kind))
 
     def _finalize_if_expired(self, row):
         if row["status"] == "active" and time.time() >= row["deadline"]:
-            self.db.execute("UPDATE attempts SET status='submitted', submitted_at=deadline WHERE id=? AND status='active'", (row["id"],))
-            row = self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone()
+            row = self._submit(row, row["deadline"])
         return row
+
+    def _leave_question(self, row, now):
+        """Add the time since the student arrived on their current question to that question's total."""
+        spent = max(0.0, min(now, row["deadline"]) - row["q_started_at"])
+        if spent:
+            self.db.execute("UPDATE attempt_questions SET seconds=seconds+? WHERE attempt_id=? AND pos=?", (spent, row["id"], row["pos"]))
+
+    def _submit(self, row, at):
+        """Close one attempt for good. After this the database refuses every change to it."""
+        self._leave_question(row, at)
+        self.db.execute("UPDATE answers SET seconds=(SELECT aq.seconds FROM attempt_questions aq WHERE aq.attempt_id=answers.attempt_id AND aq.pos=answers.pos) WHERE attempt_id=?", (row["id"],))
+        self.db.execute("UPDATE attempts SET status='submitted', submitted_at=? WHERE id=? AND status='active'", (at, row["id"]))
+        self.presence.pop(row["id"], None)
+        return self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone()
 
     def _attempt_by_token(self, token):
         if not token:
@@ -821,50 +865,160 @@ class Exam:
         base = {"student_id": row["student_id"], "name": self._roster(row["session_id"]).get(row["student_id"], ""), "total": total, "theme": sess["theme"]}
         if row["status"] == "submitted":
             answered = self.db.execute("SELECT COUNT(*) n FROM answers WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
-            return dict(base, status="submitted", answered=answered, used_seconds=int(row["submitted_at"] - row["started_at"]), result_code=row["result_code"])
+            out = dict(base, status="submitted", answered=answered, used_seconds=int(row["submitted_at"] - row["started_at"]), result_code=row["result_code"])
+            if sess["instant_results"]:
+                # the score and where it came from, straight away; never the questions or the correct answers,
+                # because classmates may still be writing the same exam
+                d = self._attempt_detail(row, sess["pass_mark"])
+                out["result"] = {"percent": d["percent"], "points": d["points"], "total_points": d["total_points"], "passed": d["passed"], "pass_mark": sess["pass_mark"],
+                                 "correct": d["correct"], "incorrect": d["incorrect"], "unanswered": d["unanswered"],
+                                 "sections": [{"section": x["section"], "percent": x["percent"], "got": x["got"], "total": x["total"]} for x in d["sections"]],
+                                 "levels": d["levels"]}
+            return out
         q = self.db.execute("SELECT q.*, aq.perm FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
-        sections = []
+        sections, sec_of = [], []
         for r in self.db.execute("SELECT q.section FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],)):
             if r["section"] not in sections:
                 sections.append(r["section"])
+            sec_of.append(sections.index(r["section"]))
+        chosen = {r["pos"]: r["choice"] for r in self.db.execute("SELECT pos, choice FROM answers WHERE attempt_id=?", (row["id"],))}
+        mine = chosen.get(row["pos"])
         # the correct answer is never part of what a student's browser receives
         return dict(base, status="active", n=row["pos"] + 1, seconds_left=max(0, int(row["deadline"] - time.time())), sections=sections,
                     duration_seconds=int(row["deadline"] - row["started_at"]), formulas=self._formulas(sess), image=self._image_id(row["session_id"], q["image"]),
-                    section=q["section"], points=q["points"], text=q["text"], options=[[q["a"], q["b"], q["c"], q["d"]][int(k)] for k in q["perm"]])
+                    section=q["section"], points=q["points"], text=q["text"], options=[[q["a"], q["b"], q["c"], q["d"]][int(k)] for k in q["perm"]],
+                    chosen=None if mine is None else q["perm"].index(str(mine)),      # which option on this student's screen is theirs
+                    answered=[i in chosen for i in range(total)], section_of=sec_of, answered_count=len(chosen))
 
     def student_state(self, token):
         with self._tx():
-            return self._student_state(self._attempt_by_token(token))
+            row = self._attempt_by_token(token)
+            self._seen(row)
+            return self._student_state(row)
+
+    def _active(self, token):
+        row = self._attempt_by_token(token)
+        self._seen(row)
+        return row
+
+    def _seen(self, row, away=None):
+        if row["status"] == "active":
+            p = self.presence.setdefault(row["id"], {"seen": 0.0, "away": False})
+            p["seen"] = time.time()
+            if away is not None:
+                p["away"] = bool(away)
+
+    def student_ping(self, token, away):
+        """The exam page checks in every few seconds so the host can see who is connected."""
+        with self.lock:
+            row = self._attempt_by_token(token)
+            self._seen(row, bool(away))
+            return {"ok": True, "status": row["status"], "seconds_left": max(0, int(row["deadline"] - time.time()))}
+
+    @staticmethod
+    def _question_number(n, total):
+        if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= total:
+            raise ExamError("That question does not exist.")
+        return n - 1
 
     def student_answer(self, token, n, choice):
-        if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice <= 3 or not isinstance(n, int):
+        """Save, change or clear (choice None) the answer to one question. Nothing is final until the student submits."""
+        if choice is not None and (not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice <= 3):
             raise ExamError("Choose one of the four options.")
         with self._tx():
-            row = self._attempt_by_token(token)
+            row = self._active(token)
             if row["status"] != "active":
                 return self._student_state(row)
-            if n != row["pos"] + 1:
-                # a repeated or out-of-order submission: ignore it and send the real current question
+            total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
+            pos = self._question_number(n, total)
+            if choice is None:
+                self.db.execute("DELETE FROM answers WHERE attempt_id=? AND pos=?", (row["id"], pos))
                 return self._student_state(row)
-            q = self.db.execute("SELECT q.points, q.correct, aq.perm FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
+            q = self.db.execute("SELECT q.points, q.correct, aq.perm, aq.seconds FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], pos)).fetchone()
             now = time.time()
             choice = int(q["perm"][choice])     # the student's screen may show the options in a different order
             ok = int(choice == q["correct"])
-            self.db.execute("INSERT INTO answers (attempt_id, pos, choice, is_correct, points_awarded, answered_at, seconds) VALUES (?,?,?,?,?,?,?)",
-                            (row["id"], row["pos"], choice, ok, q["points"] * ok, now, max(0.0, now - row["q_started_at"])))
+            self.db.execute("INSERT INTO answers (attempt_id, pos, choice, is_correct, points_awarded, answered_at, seconds) VALUES (?,?,?,?,?,?,?) "
+                            "ON CONFLICT (attempt_id, pos) DO UPDATE SET choice=excluded.choice, is_correct=excluded.is_correct, points_awarded=excluded.points_awarded, answered_at=excluded.answered_at",
+                            (row["id"], pos, choice, ok, q["points"] * ok, now, q["seconds"]))
+            return self._student_state(row)
+
+    def student_goto(self, token, n):
+        """Move to any question of the student's own exam, forward or back."""
+        with self._tx():
+            row = self._active(token)
+            if row["status"] != "active":
+                return self._student_state(row)
             total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
-            if row["pos"] + 1 >= total:
-                self.db.execute("UPDATE attempts SET pos=?, status='submitted', submitted_at=? WHERE id=?", (row["pos"] + 1, now, row["id"]))
+            pos = self._question_number(n, total)
+            if pos != row["pos"]:
+                now = time.time()
+                self._leave_question(row, now)
+                self.db.execute("UPDATE attempts SET pos=?, q_started_at=? WHERE id=?", (pos, now, row["id"]))
+                row = self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone()
+            return self._student_state(row)
+
+    def student_submit(self, token):
+        """The student hands in the exam. From here the attempt can never change."""
+        with self._tx():
+            row = self._attempt_by_token(token)
+            if row["status"] == "active":
+                row = self._submit(row, min(time.time(), row["deadline"]))
                 self.audit(row["student_id"], "student_submitted")
-            else:
-                self.db.execute("UPDATE attempts SET pos=?, q_started_at=? WHERE id=?", (row["pos"] + 1, now, row["id"]))
-            return self._student_state(self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone())
+            return self._student_state(row)
+
+    # ---------- live monitoring ----------
+    def live(self):
+        """What every student is doing right now, for the host's live monitoring screen. Read-only."""
+        with self._tx():
+            sess = self.session()
+            now = time.time()
+            roster = self._roster(sess["id"])
+            rows = [self._finalize_if_expired(r) for r in self.db.execute("SELECT * FROM attempts WHERE session_id=? ORDER BY student_id", (sess["id"],)).fetchall()]
+            marks = {r["attempt_id"]: r for r in self.db.execute(
+                "SELECT a.attempt_id, COUNT(*) answered, SUM(a.points_awarded) got, SUM(q.points) tried FROM answers a "
+                "JOIN attempt_questions aq ON aq.attempt_id=a.attempt_id AND aq.pos=a.pos JOIN questions q ON q.id=aq.question_id "
+                "JOIN attempts t ON t.id=a.attempt_id WHERE t.session_id=? GROUP BY a.attempt_id", (sess["id"],))}
+            totals = {r["attempt_id"]: r["n"] for r in self.db.execute(
+                "SELECT aq.attempt_id, COUNT(*) n FROM attempt_questions aq JOIN attempts t ON t.id=aq.attempt_id WHERE t.session_id=? GROUP BY aq.attempt_id", (sess["id"],))}
+            current = {r["attempt_id"]: r["section"] for r in self.db.execute(
+                "SELECT aq.attempt_id, q.section FROM attempts t JOIN attempt_questions aq ON aq.attempt_id=t.id AND aq.pos=t.pos JOIN questions q ON q.id=aq.question_id WHERE t.session_id=?", (sess["id"],))}
+            left = {r["attempt_id"]: r["n"] for r in self.db.execute(
+                "SELECT e.attempt_id, COUNT(*) n FROM events e JOIN attempts t ON t.id=e.attempt_id WHERE t.session_id=? AND e.type='left_window' GROUP BY e.attempt_id", (sess["id"],))}
+            students, counts = [], {"writing": 0, "away": 0, "stuck": 0, "disconnected": 0, "submitted": 0}
+            for r in rows:
+                m, p = marks.get(r["id"]), self.presence.get(r["id"])
+                on_question = max(0, int(min(now, r["deadline"]) - r["q_started_at"]))
+                if r["status"] == "submitted":
+                    state = "submitted"
+                elif sess["status"] != "open" or not p or now - p["seen"] > DISCONNECTED_AFTER:
+                    state = "disconnected"
+                elif p["away"]:
+                    state = "away"
+                elif on_question >= STUCK_AFTER:
+                    state = "stuck"
+                else:
+                    state = "writing"
+                counts[state] += 1
+                done = r["status"] == "submitted"
+                students.append({"id": r["id"], "student_id": r["student_id"], "name": roster.get(r["student_id"], ""), "state": state,
+                                 "question": None if done else r["pos"] + 1, "section": None if done else current.get(r["id"]), "total": totals.get(r["id"], 0),
+                                 "answered": m["answered"] if m else 0, "on_question_seconds": None if done else on_question,
+                                 "score_so_far": round(100 * m["got"] / m["tried"]) if m and m["tried"] else None,
+                                 "seconds_left": 0 if done else max(0, int(r["deadline"] - now)), "left_window": left.get(r["id"], 0),
+                                 "used_seconds": int((r["submitted_at"] if done else now) - r["started_at"]), "extra_minutes": r["extra_seconds"] // 60})
+            alerts = [{"at": e["at"], "type": e["type"], "student_id": e["student_id"], "id": e["attempt_id"]} for e in self.db.execute(
+                "SELECT e.at, e.type, e.attempt_id, t.student_id FROM events e JOIN attempts t ON t.id=e.attempt_id WHERE t.session_id=? ORDER BY e.id DESC LIMIT 40", (sess["id"],))]
+            alerts += [{"at": r["submitted_at"], "type": "submitted", "student_id": r["student_id"], "id": r["id"]} for r in rows if r["status"] == "submitted"]
+            alerts.sort(key=lambda a: -a["at"])
+            return {"session": {"name": sess["name"], "status": sess["status"]}, "now": now, "stuck_after": STUCK_AFTER, "counts": counts,
+                    "students": students, "alerts": alerts[:40]}
 
     # ---------- metrics ----------
     def _attempt_detail(self, row, pass_mark, roster=None):
         items = []
         rows = self.db.execute(
-            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, q.image, q.outcome, q.explanation, a.choice, a.is_correct, a.points_awarded, a.seconds "
+            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, q.image, q.outcome, q.explanation, a.choice, a.is_correct, a.points_awarded, aq.seconds "
             "FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id LEFT JOIN answers a ON a.attempt_id=aq.attempt_id AND a.pos=aq.pos "
             "WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],))
         for r in rows:
@@ -872,7 +1026,7 @@ class Exam:
                           "outcome": r["outcome"], "explanation": r["explanation"], "image": self._image_id(row["session_id"], r["image"]),
                           "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"], "choice": r["choice"],
                           "is_correct": bool(r["is_correct"]) if r["choice"] is not None else False,
-                          "awarded": r["points_awarded"] or 0, "seconds": round(r["seconds"], 1) if r["seconds"] is not None else None})
+                          "awarded": r["points_awarded"] or 0, "seconds": round(r["seconds"], 1) if r["seconds"] else None})
         total = sum(i["points"] for i in items)
         got = sum(i["awarded"] for i in items)
         sections, order = {}, []
@@ -908,7 +1062,7 @@ class Exam:
         ranked = sorted(sec_list, key=lambda s: s["percent"])
         return {"id": row["id"], "student_id": row["student_id"], "name": roster.get(row["student_id"], ""), "result_code": row["result_code"],
                 "extra_minutes": row["extra_seconds"] // 60, "outcomes": outcomes, "flags": flags, "events": events, "status": row["status"], "started_at": row["started_at"], "submitted_at": row["submitted_at"],
-                "progress": row["pos"], "resume_ok": bool(row["resume_ok"]), "questions": len(items), "points": got, "total_points": total, "percent": percent,
+                "progress": sum(1 for i in items if i["choice"] is not None), "position": row["pos"] + 1, "resume_ok": bool(row["resume_ok"]), "questions": len(items), "points": got, "total_points": total, "percent": percent,
                 "passed": done and percent >= pass_mark, "seconds_used": int(end - row["started_at"]),
                 "correct": sum(i["is_correct"] for i in items), "incorrect": sum(1 for i in items if i["choice"] is not None and not i["is_correct"]),
                 "unanswered": sum(1 for i in items if i["choice"] is None), "sections": sec_list, "levels": levels,
@@ -1009,7 +1163,7 @@ class Exam:
         blueprint = self._blueprint(sess)
         practice = [{"section": r["section"], "count": r["n"]} for r in self.db.execute("SELECT section, COUNT(*) n FROM questions WHERE session_id=? AND practice=1 GROUP BY section ORDER BY MIN(id)", (sess["id"],))]
         return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
-                            "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
+                            "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "instant_results": bool(sess["instant_results"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
                             "release": sess["release"], "practice_open": bool(sess["practice_open"])},
                 "roster": self.db.execute("SELECT COUNT(*) n FROM roster WHERE session_id=?", (sess["id"],)).fetchone()["n"],
                 "backup": self.backup_status(), "outcomes": out_avg, "flagged": sum(1 for i in items if i["flags"]),

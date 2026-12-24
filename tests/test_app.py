@@ -80,6 +80,17 @@ class Client:
         return self.request("POST", path, body=body, **kw)
 
 
+def step(c, body):
+    """Answer one question and move on, the way a student does: save the answer, then go to the next question,
+    or hand in the exam after the last one. Returns the same tuple as Client.post."""
+    res = c.post("/api/student/answer", body)
+    if res[0] != 200 or res[1].get("status") != "active":
+        return res
+    if body["n"] < res[1]["total"]:
+        return c.post("/api/student/goto", {"n": body["n"] + 1})
+    return c.post("/api/student/submit")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -142,7 +153,7 @@ class StudentFlow(Base):
             self.assertEqual((state["status"], state["n"]), ("active", n))
             seen.append(state["text"])
             choice = 1 if n % 2 else 0          # option B is right, so odd questions are correct
-            _, state, _, _ = c.post("/api/student/answer", {"n": n, "choice": choice})
+            _, state, _, _ = step(c, {"n": n, "choice": choice})
         self.assertEqual(state["status"], "submitted")
         self.assertEqual(len(set(seen)), 12)
         _, ov, _, _ = h.get("/api/host/overview")
@@ -153,39 +164,107 @@ class StudentFlow(Base):
         self.assertEqual(detail["points"], expected)
         self.assertEqual(detail["total_points"], 3 * (2 * 1 + 1 * 2 + 1 * 4))
 
-    def test_no_going_back_and_no_skipping(self):
-        self.open_exam()
+    def test_students_can_move_back_and_forward_and_change_answers(self):
+        h = self.open_exam()
         c, state = self.student("202100417")
         first = state["text"]
+        self.assertEqual((state["n"], state["chosen"], state["answered_count"], state["answered"]), (1, None, 0, [False] * 12))
         _, state, _, _ = c.post("/api/student/answer", {"n": 1, "choice": 0})
-        self.assertEqual(state["n"], 2)
-        # try to answer question 1 again, and to jump ahead: both are ignored
-        for n in (1, 5, 0, -1):
-            _, again, _, _ = c.post("/api/student/answer", {"n": n, "choice": 1})
-            self.assertEqual(again["n"], 2)
-        self.assertNotEqual(again["text"], first)
-        row = self.exam.db.execute("SELECT choice FROM answers WHERE pos=0").fetchone()
-        self.assertEqual(row["choice"], 0)
-        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM answers").fetchone()["n"], 1)
+        self.assertEqual((state["n"], state["chosen"], state["answered_count"]), (1, 0, 1))      # saving does not move on
+        _, state, _, _ = c.post("/api/student/goto", {"n": 5})                                   # skip ahead
+        self.assertEqual((state["n"], state["chosen"]), (5, None))
+        self.assertNotEqual(state["text"], first)
+        _, state, _, _ = c.post("/api/student/answer", {"n": 5, "choice": 2})
+        _, state, _, _ = c.post("/api/student/goto", {"n": 1})                                   # and back
+        self.assertEqual((state["n"], state["text"], state["chosen"]), (1, first, 0))
+        _, state, _, _ = c.post("/api/student/answer", {"n": 1, "choice": 1})                    # change the answer
+        self.assertEqual((state["chosen"], state["answered_count"]), (1, 2))
+        self.assertEqual([i for i, a in enumerate(state["answered"]) if a], [0, 4])
+        rows = {r["pos"]: r["choice"] for r in self.exam.db.execute("SELECT pos, choice FROM answers")}
+        self.assertEqual(rows, {0: 1, 4: 2})
+        _, state, _, _ = c.post("/api/student/answer", {"n": 5, "choice": None})                 # clear an answer
+        self.assertEqual(state["answered_count"], 1)
+        # the exam is not handed in until the student says so; unanswered questions count as blank
+        self.assertEqual(h.get("/api/host/overview")[1]["students"][0]["status"], "active")
+        _, state, _, _ = c.post("/api/student/submit")
+        self.assertEqual((state["status"], state["answered"]), ("submitted", 1))
+        st = h.get("/api/host/overview")[1]["students"][0]
+        self.assertEqual((st["status"], st["correct"], st["incorrect"], st["unanswered"]), ("submitted", 1, 0, 11))
+
+    def test_nothing_can_change_after_the_student_submits(self):
+        self.open_exam(counts=(1, 0, 0))
+        c, _ = self.student("202100417")
+        c.post("/api/student/answer", {"n": 1, "choice": 0})
+        self.assertEqual(c.post("/api/student/submit")[1]["status"], "submitted")
+        for path, body in (("/api/student/answer", {"n": 1, "choice": 1}), ("/api/student/answer", {"n": 2, "choice": 1}), ("/api/student/answer", {"n": 1, "choice": None}),
+                           ("/api/student/goto", {"n": 2}), ("/api/student/submit", {})):
+            status, state, _, _ = c.post(path, body)
+            self.assertEqual((status, state["status"]), (200, "submitted"), path)
+        self.assertEqual([(r["pos"], r["choice"]) for r in self.exam.db.execute("SELECT pos, choice FROM answers")], [(0, 0)])
+        # even code inside the app cannot edit a submitted attempt: the database itself refuses
+        for sql in ("UPDATE answers SET choice=1", "DELETE FROM answers", "UPDATE attempt_questions SET seconds=0", "UPDATE attempts SET status='active'",
+                    "INSERT INTO answers (attempt_id, pos, choice, is_correct, points_awarded, answered_at, seconds) VALUES (1, 1, 1, 1, 1, 0, 0)"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.exam.db.execute(sql)
+
+    def test_a_student_can_never_swap_their_questions_while_writing(self):
+        self.open_exam()
+        self.student("202100417")
+        for sql in ("UPDATE attempt_questions SET question_id=question_id+1 WHERE pos=0", "UPDATE attempt_questions SET perm='3210' WHERE pos=0",
+                    "UPDATE attempt_questions SET pos=99 WHERE pos=0", "DELETE FROM attempt_questions", "DELETE FROM attempts"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.exam.db.execute(sql)
+
+    def test_time_on_each_question_adds_up_across_visits(self):
+        self.open_exam(counts=(1, 0, 0))
+        c, _ = self.student("202100417")
+        back = lambda secs: self.exam.db.execute("UPDATE attempts SET q_started_at=q_started_at-?", (secs,))
+        back(30); c.post("/api/student/goto", {"n": 2})
+        back(10); c.post("/api/student/goto", {"n": 1})
+        back(5); c.post("/api/student/answer", {"n": 1, "choice": 1}); c.post("/api/student/submit")
+        secs = [round(r["seconds"]) for r in self.exam.db.execute("SELECT seconds FROM attempt_questions ORDER BY pos")]
+        self.assertEqual(secs, [35, 10, 0])
+        self.assertEqual(round(self.exam.db.execute("SELECT seconds FROM answers").fetchone()["seconds"]), 35)
+
+    def test_results_are_shown_right_after_submitting_without_the_answers(self):
+        h = self.open_exam(counts=(1, 0, 0))
+        c, state = self.student("202100417")
+        for n in (1, 2):
+            c.post("/api/student/answer", {"n": n, "choice": 1})
+        _, done, _, _ = c.post("/api/student/submit")
+        r = done["result"]
+        self.assertEqual((r["correct"], r["incorrect"], r["unanswered"], r["points"], r["total_points"], r["percent"], r["passed"]), (2, 0, 1, 2, 3, 66.7, True))
+        self.assertEqual(len(r["sections"]), 3)
+        text = json.dumps(done)
+        for secret in ("right", "wrong", "options", "explanation", "question "):
+            self.assertNotIn(secret, text.lower().replace("incorrect", "").replace("correct", ""), secret)
+        # the host can turn this off at any time
+        self.assertEqual(h.post("/api/host/settings", {"instant_results": False})[0], 200)
+        self.assertNotIn("result", c.get("/api/student/state")[1])
+        self.assertEqual(h.post("/api/host/settings", {"instant_results": "yes"})[0], 400)
 
     def test_invalid_choices_are_refused(self):
         self.open_exam()
         c, _ = self.student("202100417")
-        for bad in [4, -1, "1", None, 1.5, True]:
+        for bad in [4, -1, "1", 1.5, True, [1], {"a": 1}]:
             self.assertEqual(c.post("/api/student/answer", {"n": 1, "choice": bad})[0], 400, bad)
+        for bad_n in [0, 13, -1, "1", None, 1.5, True]:
+            self.assertEqual(c.post("/api/student/answer", {"n": bad_n, "choice": 1})[0], 400, bad_n)
+            self.assertEqual(c.post("/api/student/goto", {"n": bad_n})[0], 400, bad_n)
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM answers").fetchone()["n"], 0)
 
     def test_one_attempt_per_student_id(self):
         self.open_exam(counts=(1, 0, 0))
         c, state = self.student("202100417")
         for n in range(1, 4):
-            c.post("/api/student/answer", {"n": n, "choice": 1})
+            step(c, {"n": n, "choice": 1})
         again = Client(self.port)
         self.assertEqual(again.post("/api/student/login", {"student_id": "202100417"})[0], 409)
 
     def test_nobody_can_take_over_an_exam_by_typing_the_same_id(self):
         self.open_exam()
         c, _ = self.student("202100417")
-        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        step(c, {"n": 1, "choice": 1})
         status, data, _, _ = Client(self.port).post("/api/student/login", {"student_id": "202100417"})
         self.assertEqual(status, 409)
         self.assertEqual(c.get("/api/student/state")[1]["n"], 2)   # the real student is not disturbed
@@ -193,7 +272,7 @@ class StudentFlow(Base):
     def test_host_can_let_a_student_sign_in_again_once(self):
         h = self.open_exam()
         c, _ = self.student("202100417")
-        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        step(c, {"n": 1, "choice": 1})
         attempt_id = h.get("/api/host/overview")[1]["students"][0]["id"]
         self.assertEqual(c.post("/api/host/resume", {"id": attempt_id})[0], 401)       # students cannot approve themselves
         self.assertEqual(h.post("/api/host/resume", {"id": attempt_id})[0], 200)
@@ -207,7 +286,7 @@ class StudentFlow(Base):
     def test_progress_survives_a_server_restart(self):
         self.open_exam()
         c, _ = self.student("202100417")
-        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        step(c, {"n": 1, "choice": 1})
         self.server.shutdown()
         self.server.server_close()
         self.exam.db.close()
@@ -221,16 +300,17 @@ class StudentFlow(Base):
     def test_timer_is_enforced_by_the_server(self):
         self.open_exam()
         c, _ = self.student("202100417")
-        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        step(c, {"n": 1, "choice": 1})
         self.exam.db.execute("UPDATE attempts SET deadline=?", (time.time() - 1,))
-        _, state, _, _ = c.post("/api/student/answer", {"n": 2, "choice": 1})
+        _, state, _, _ = step(c, {"n": 2, "choice": 1})
         self.assertEqual(state["status"], "submitted")
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM answers").fetchone()["n"], 1)
 
     def test_students_never_receive_answers_and_cannot_reach_host_data(self):
         self.open_exam()
         c, state = self.student("202100417")
-        self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "sections", "section", "points", "text", "options"]))
+        self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "sections", "section", "points", "text", "options",
+                                                      "chosen", "answered", "section_of", "answered_count"]))
         for path in ("/api/host/overview", "/api/host/attempt/1", "/api/host/preview"):
             self.assertEqual(c.get(path)[0], 401, path)
         for path in ("/api/host/open", "/api/host/close", "/api/host/export", "/api/host/settings", "/api/host/bank", "/api/host/session", "/api/host/password"):
@@ -353,7 +433,7 @@ class HostSide(Base):
     def test_closing_the_exam_submits_everyone_and_blocks_new_sign_ins(self):
         h = self.open_exam()
         c, _ = self.student("202100417")
-        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        step(c, {"n": 1, "choice": 1})
         self.assertEqual(h.post("/api/host/close")[0], 200)
         self.assertEqual(c.get("/api/student/state")[1]["status"], "submitted")
         self.assertEqual(Client(self.port).post("/api/student/login", {"student_id": "202100999"})[0], 403)
@@ -379,7 +459,7 @@ class Records(Base):
         h = self.open_exam(counts=(1, 0, 0))
         c, _ = self.student("202100417")
         for n in range(1, 4):
-            c.post("/api/student/answer", {"n": n, "choice": 1})
+            step(c, {"n": n, "choice": 1})
         attempt_id = h.get("/api/host/overview")[1]["students"][0]["id"]
         for method in ("POST", "PUT", "PATCH", "DELETE"):
             status = h.request(method, "/api/host/attempt/%d" % attempt_id, body={"points": 99})[0]
@@ -398,7 +478,7 @@ class Records(Base):
         for sid, choice in (("202100417", 1), ("202100418", 0)):
             c, _ = self.student(sid)
             for n in range(1, 7):
-                c.post("/api/student/answer", {"n": n, "choice": choice})
+                step(c, {"n": n, "choice": choice})
         status, _, payload, headers = h.post("/api/host/export")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/zip")
@@ -424,7 +504,7 @@ class Records(Base):
         for sid, choice in (("202100417", 1), ("202100418", 0), ("202100419", 1)):
             c, _ = self.student(sid)
             for n in range(1, 7):
-                c.post("/api/student/answer", {"n": n, "choice": choice})
+                step(c, {"n": n, "choice": choice})
         status, _, payload, headers = h.post("/api/host/excel")
         self.assertEqual(status, 200)
         self.assertIn("spreadsheetml", headers["Content-Type"])
@@ -515,7 +595,7 @@ class Hardening(Base):
             try:
                 c, state = self.student("2021%05d" % k)
                 while state["status"] == "active":
-                    _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": k % 4})
+                    _, state, _, _ = step(c, {"n": state["n"], "choice": k % 4})
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
 
@@ -598,7 +678,7 @@ class SameQuestionsForEveryone(Base):
         seen_positions = set()
         while state["status"] == "active":
             seen_positions.add(state["options"].index("right"))
-            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": state["options"].index("right")})
+            _, state, _, _ = step(c, {"n": state["n"], "choice": state["options"].index("right")})
         st = h.get("/api/host/overview")[1]["students"][0]
         self.assertEqual((st["percent"], st["correct"]), (100.0, 12))
         self.assertGreater(len(seen_positions), 1)
@@ -657,7 +737,7 @@ class BankFeatures(Base):
                 self.assertEqual(c.get("/api/media/%d" % state["image"])[0], 200)
             elif with_picture:
                 self.assertEqual(c.get("/api/media/%d" % with_picture)[0], 404)  # not the question on screen any more
-            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": 0})
+            _, state, _, _ = step(c, {"n": state["n"], "choice": 0})
         self.assertIsNotNone(with_picture)
         self.assertEqual(c.get("/api/media/%d" % ids["practice.png"])[0], 404)
         for bad in ("0", "999999", "abc", "1%20OR%201=1", "../1"):
@@ -757,7 +837,7 @@ class ResultsAndPractice(Base):
         while state["status"] == "active":
             ok = state["n"] <= right
             choice = state["options"].index("right") if ok else (state["options"].index("right") + 1) % 4
-            _, state, _, _ = c.post("/api/student/answer", {"n": state["n"], "choice": choice})
+            _, state, _, _ = step(c, {"n": state["n"], "choice": choice})
         return state["result_code"]
 
     def prepare(self):
@@ -866,6 +946,66 @@ class ResultsAndPractice(Base):
         self.assertEqual(sum(1 for n in names if "/attempts/" in n), 9)
         self.assertEqual(h.post("/api/host/export", {"session": 999})[0], 404)
         self.assertEqual(h.get("/api/host/session-overview?id=abc")[0], 404)
+
+
+class LiveMonitoring(Base):
+    def live(self, h):
+        status, data, _, _ = h.get("/api/host/live")
+        self.assertEqual(status, 200)
+        return data, {x["student_id"]: x for x in data["students"]}
+
+    def test_only_the_host_can_watch(self):
+        self.open_exam()
+        c, _ = self.student("202100417")
+        self.assertEqual(Client(self.port).get("/api/host/live")[0], 401)
+        self.assertEqual(c.get("/api/host/live")[0], 401)
+        self.assertEqual(Client(self.port).post("/api/student/ping", {"away": False})[0], 401)
+
+    def test_every_state_a_student_can_be_in(self):
+        h = self.open_exam(counts=(1, 0, 0))
+        a, _ = self.student("202100417")
+        b, _ = self.student("202100418")
+        c, _ = self.student("202100419")
+        d, _ = self.student("202100420")
+        e, _ = self.student("202100421")
+        data, by = self.live(h)
+        self.assertEqual(data["counts"], {"writing": 5, "away": 0, "stuck": 0, "disconnected": 0, "submitted": 0})
+        self.assertEqual((by["202100417"]["question"], by["202100417"]["total"], by["202100417"]["answered"], by["202100417"]["score_so_far"]), (1, 3, 0, None))
+        # a: answers one right, moves on. b: leaves the window. c: sits on one question. d: loses the connection. e: submits
+        a.post("/api/student/answer", {"n": 1, "choice": 1}); a.post("/api/student/goto", {"n": 2})
+        self.assertEqual(b.post("/api/student/ping", {"away": True})[0], 200)
+        b.post("/api/student/event", {"type": "left_window"})
+        self.exam.db.execute("UPDATE attempts SET q_started_at=q_started_at-? WHERE student_id='202100419'", (exam_core.STUCK_AFTER + 5,))
+        d_id = by["202100420"]["id"]
+        self.exam.presence[d_id]["seen"] -= exam_core.DISCONNECTED_AFTER + 5
+        e.post("/api/student/submit")
+        data, by = self.live(h)
+        self.assertEqual({k: v["state"] for k, v in by.items()}, {"202100417": "writing", "202100418": "away", "202100419": "stuck", "202100420": "disconnected", "202100421": "submitted"})
+        self.assertEqual(data["counts"], {"writing": 1, "away": 1, "stuck": 1, "disconnected": 1, "submitted": 1})
+        self.assertEqual((by["202100417"]["question"], by["202100417"]["answered"], by["202100417"]["score_so_far"]), (2, 1, 100))
+        self.assertEqual(by["202100418"]["left_window"], 1)
+        self.assertGreaterEqual(by["202100419"]["on_question_seconds"], exam_core.STUCK_AFTER)
+        self.assertEqual({(x["type"], x["student_id"]) for x in data["alerts"]}, {("left_window", "202100418"), ("submitted", "202100421")})
+        # coming back clears the flag, and a check-in brings a lost student back
+        b.post("/api/student/event", {"type": "returned"})
+        d.post("/api/student/ping", {"away": False})
+        _, by = self.live(h)
+        self.assertEqual((by["202100418"]["state"], by["202100420"]["state"]), ("writing", "writing"))
+        # monitoring shows progress, never the questions or the answers
+        text = json.dumps(data).lower()
+        for secret in ("right", "wrong", "question 0", "options"):
+            self.assertNotIn(secret, text)
+
+    def test_watching_never_changes_an_attempt(self):
+        h = self.open_exam(counts=(1, 0, 0))
+        c, _ = self.student("202100417")
+        c.post("/api/student/answer", {"n": 1, "choice": 1})
+        before = [tuple(r) for r in self.exam.db.execute("SELECT * FROM answers")] + [tuple(r) for r in self.exam.db.execute("SELECT * FROM attempts")]
+        for _ in range(5):
+            self.live(h)
+            c.post("/api/student/ping", {"away": False})
+        after = [tuple(r) for r in self.exam.db.execute("SELECT * FROM answers")] + [tuple(r) for r in self.exam.db.execute("SELECT * FROM attempts")]
+        self.assertEqual(before, after)
 
 
 class Backup(Base):
