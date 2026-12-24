@@ -507,3 +507,9 @@ button.navq:hover{transform:translateY(-2px);border-color:var(--accent)}
   .qfoot .note{order:-1;flex:1 0 100%;justify-content:center}
 }
 @media (max-width:600px){html,body{overflow-x:clip}}
+.qimg{display:block;align-self:flex-start;justify-self:start;width:auto;height:auto;max-width:100%;max-height:340px;object-fit:contain;margin:4px 0 14px;border-radius:var(--r-sm);background:#fff;border:1px solid var(--line);padding:6px}
+body[data-theme=J] .qimg{align-self:center;justify-self:center;margin-inline:auto}
+@media (min-width:900px) and (max-height:780px){body .qimg{max-height:30vh;margin:0 0 4px}}
+.picstrip{display:flex;gap:8px;flex-wrap:wrap}
+.picstrip img{height:64px;width:auto;max-width:140px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:var(--r-sm);padding:4px}
+.drawer code{font:600 13px var(--mono,ui-monospace,monospace);background:var(--surface2);padding:1px 5px;border-radius:5px}
