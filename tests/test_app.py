@@ -311,7 +311,7 @@ class StudentFlow(Base):
     def test_students_never_receive_answers_and_cannot_reach_host_data(self):
         self.open_exam()
         c, state = self.student("202100417")
-        self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "sections", "section", "points", "text", "options",
+        self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "option_images", "sections", "section", "points", "text", "options",
                                                       "chosen", "answered", "section_of", "answered_count", "paused", "nav_rule", "reachable", "marked", "fullscreen"]))
         for path in ("/api/host/overview", "/api/host/attempt/1", "/api/host/preview"):
             self.assertEqual(c.get(path)[0], 401, path)
@@ -429,7 +429,7 @@ class HostSide(Base):
         status, data, payload, _ = h.get("/api/host/preview")
         self.assertEqual(status, 200)
         self.assertEqual(len(data["questions"]), 12)
-        self.assertEqual(sorted(data["questions"][0]), ["image", "options", "points", "section", "text"])
+        self.assertEqual(sorted(data["questions"][0]), ["image", "option_images", "options", "points", "section", "text"])
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM attempts").fetchone()["n"], 0)
 
     def test_closing_the_exam_submits_everyone_and_blocks_new_sign_ins(self):
@@ -976,6 +976,71 @@ class ExamRules(Base):
         self.assertEqual((ses["nav_rule"], ses["fullscreen"]), ("section", True))     # a new session keeps the rules
 
 
+class OptionAndExplanationPictures(Base):
+    HEAD = exam_core.CSV_HEADER + ["image", "explanation", "practice", "image_a", "image_b", "image_c", "image_d", "explanation_image"]
+
+    def bank(self):
+        rows = [["Circuits", 1, "Which circuit is a low-pass filter? %d" % i, "", "Second", "Third", "Fourth", "A", "", "See the drawing.", "", "opt-a.png", "", "", "", "why.png"] for i in range(3)]
+        rows.append(["Circuits", 1, "Practice with pictures", "One", "Two", "Three", "Four", "B", "", "Because.", "yes", "", "opt-b.png", "", "", "why.png"])
+        return make_zip(rows, {"opt-a.png": PNG, "opt-b.png": PNG + b"b", "why.png": PNG + b"x"}, self.HEAD)
+
+    def test_upload_download_and_the_students_shuffled_options(self):
+        h = self.host()
+        status, data, _, _ = h.post("/api/host/bank", raw=self.bank())
+        self.assertEqual((status, data["ok"]), (200, True), data)
+        q = h.get("/api/host/questions")[1]["questions"][0]
+        self.assertEqual(q["options"][0], "")                                   # an option may be only a picture
+        self.assertTrue(q["option_images"][0] and q["explanation_image"])
+        self.assertEqual(q["option_images"][1:], [None, None, None])
+        # the downloaded bank uploads again unchanged
+        again = h.get("/api/host/bank-download")[2]
+        self.assertEqual(h.post("/api/host/bank", raw=again)[1]["ok"], True)
+        q = h.get("/api/host/questions")[1]["questions"][0]
+        h.post("/api/host/settings", {"shuffle": True})
+        h.post("/api/host/open")
+        for sid in ("202100417", "202100418", "202100419", "202100420"):
+            c, state = self.student(sid)
+            # the picture sits on the option that has no text, wherever the shuffle put it
+            self.assertEqual([bool(x) for x in state["option_images"]], [o == "" for o in state["options"]])
+            self.assertNotIn("explanation_image", state)
+            self.assertEqual(c.get("/api/media/%d" % state["option_images"][state["options"].index("")])[0], 200)
+            self.assertEqual(c.get("/api/media/%d" % q["explanation_image"])[0], 404)   # never during the exam
+
+    def test_rows_that_name_missing_pictures_or_have_empty_options_are_refused(self):
+        h = self.host()
+        row = ["Circuits", 1, "Q", "", "B", "C", "D", "A", "", "", "", "", "", "", "", ""]
+        data = h.post("/api/host/bank", raw=make_zip([row], {}, self.HEAD))[1]
+        self.assertIn("all four options", data["errors"][0])
+        row[11] = "missing.png"
+        data = h.post("/api/host/bank", raw=make_zip([row], {}, self.HEAD))[1]
+        self.assertIn("missing.png is not in the ZIP", data["errors"][0])
+        row[11], row[15] = "", "notapicture.png"
+        row[3] = "A"
+        data = h.post("/api/host/bank", raw=make_zip([row], {"notapicture.png": b"<svg onload=alert(1)>"}, self.HEAD))[1]
+        self.assertIn("not a PNG, JPEG, GIF or WebP", data["errors"][0])
+
+    def test_editor_sets_and_removes_option_and_explanation_pictures(self):
+        h = self.host()
+        q = {"section": "Circuits", "points": 1, "text": "Pick the drawing", "options": ["", "B", "C", "D"], "correct": 0, "outcome": "", "explanation": "", "practice": False}
+        self.assertEqual(h.post("/api/host/question", {"question": q})[0], 400)                     # no text and no picture announced
+        status, data, _, _ = h.post("/api/host/question", {"question": dict(q, picture_options=[True, False, False, False])})
+        self.assertEqual(status, 200)
+        qid = data["id"]
+        self.assertEqual(h.post("/api/host/open")[0], 400)                                          # the picture never arrived: the exam cannot open
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=a" % qid, raw=PNG)[0], 200)
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=x" % qid, raw=PNG)[0], 200)
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=z" % qid, raw=PNG)[0], 404)
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=b" % qid, raw=b"<script>")[0], 400)
+        got = h.get("/api/host/questions")[1]["questions"][0]
+        self.assertTrue(got["option_images"][0] and got["explanation_image"])
+        self.assertEqual(h.post("/api/host/question", {"id": qid, "question": q})[0], 200)          # still valid: the picture is there
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=a" % qid, raw=b"")[0], 400)    # cannot leave the option empty
+        self.assertEqual(h.post("/api/host/question-image?id=%d&slot=x" % qid, raw=b"")[0], 200)
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM images").fetchone()["n"], 1)
+        h.post("/api/host/question", {"id": qid, "delete": True})
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM images").fetchone()["n"], 0)
+
+
 class SignInCodesAndAccounts(Base):
     def test_exam_code_shown_by_the_invigilator(self):
         h = self.open_exam()
@@ -1142,7 +1207,7 @@ class ResultsAndPractice(Base):
         self.assertNotIn("correct", qs[0])
         self.assertTrue(all("practice" in q["text"] for q in qs))                             # never an exam question
         res = c.post("/api/practice/check", {"student_id": "202100417", "id": qs[0]["id"], "choice": 0})[1]
-        self.assertEqual(res, {"is_correct": True, "correct": 0, "explanation": "Because it is right."})
+        self.assertEqual(res, {"is_correct": True, "correct": 0, "explanation": "Because it is right.", "explanation_image": None})
         c.post("/api/practice/check", {"student_id": "202100417", "id": qs[1]["id"], "choice": 2})
         summary = c.post("/api/practice/info", {"student_id": "202100417"})[1]["summary"]
         self.assertEqual(summary, [{"section": "Electronics", "answered": 2, "correct": 1, "percent": 50}])

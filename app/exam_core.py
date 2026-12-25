@@ -21,7 +21,13 @@ POINT_LEVELS = (1, 2, 4)
 THEMES = ("A", "B", "C", "E", "F", "G", "H", "I", "J")
 CSV_HEADER = ["section", "points", "question", "option_a", "option_b", "option_c", "option_d", "correct"]
 VERSION = "1.5.0"   # shown on every screen; describe each change in CHANGELOG.md
-CSV_OPTIONAL = ["image", "outcome", "explanation", "practice"]
+CSV_OPTIONAL = ["image", "outcome", "explanation", "practice", "image_a", "image_b", "image_c", "image_d", "explanation_image"]
+# where a question can carry a picture: CSV column -> database column (the question itself, each option, the explanation)
+PICTURES = {"image": "image", "image_a": "image_a", "image_b": "image_b", "image_c": "image_c", "image_d": "image_d", "explanation_image": "image_x"}
+PIC_COLS = list(PICTURES.values())
+OPTION_PICS = ["image_a", "image_b", "image_c", "image_d"]
+PIC_SLOTS = {"q": "image", "a": "image_a", "b": "image_b", "c": "image_c", "d": "image_d", "x": "image_x"}
+ANY_PIC = "? IN (q.image, q.image_a, q.image_b, q.image_c, q.image_d, q.image_x)"
 RELEASE_LEVELS = ("none", "summary", "review")
 EVENT_TYPES = ("left_window", "returned", "fullscreen_exit", "copy", "paste")
 NAV_RULES = ("free", "section", "forward")   # move anywhere / free inside a section, sections one-way / never go back
@@ -169,7 +175,8 @@ def _yes(value):
 def parse_bank_csv(text, image_names=None):
     """Validate an uploaded question bank. Returns (questions, errors).
 
-    The eight required columns come first. Optional columns: image, outcome, explanation, practice.
+    The eight required columns come first. Optional columns: image, outcome, explanation, practice,
+    image_a to image_d (a picture for an option) and explanation_image.
     `image_names` is the set of picture file names that came with the file (lower case), or None for a plain CSV.
     """
     text = text.lstrip("\ufeff")
@@ -196,24 +203,26 @@ def parse_bank_csv(text, image_names=None):
         cells += [""] * (len(header) - len(cells))
         section, points, text_, a, b, c, d, correct = cells[:8]
         opt = dict(zip(extra, cells[8:]))
-        image = opt.get("image", "")
+        pics = {col: os.path.basename(opt.get(name, "")).lower() for name, col in PICTURES.items()}
+        named = [v for v in pics.values() if v]
+        opts_ok = all(text or pics[col] for text, col in zip((a, b, c, d), OPTION_PICS))     # an option may be only a picture
         if not section or len(section) > 60:
             errors.append("Row %d: section is empty or longer than 60 characters." % n)
         elif points not in ("1", "2", "4"):
             errors.append("Row %d: points must be 1, 2 or 4." % n)
-        elif not text_ or not all((a, b, c, d)):
+        elif not text_ or not opts_ok:
             errors.append("Row %d: the question and all four options are required." % n)
         elif correct.upper() not in ("A", "B", "C", "D"):
             errors.append("Row %d: correct must be A, B, C or D." % n)
         elif len(text_) > 2000 or any(len(x) > 500 for x in (a, b, c, d)) or len(opt.get("explanation", "")) > 2000 or len(opt.get("outcome", "")) > 80:
             errors.append("Row %d: text is too long." % n)
-        elif image and image_names is None:
-            errors.append("Row %d: this question names a picture (%s). Put the CSV and the pictures in one ZIP file and upload the ZIP." % (n, image))
-        elif image and os.path.basename(image).lower() not in image_names:
-            errors.append("Row %d: the picture %s is not in the ZIP file." % (n, image))
+        elif named and image_names is None:
+            errors.append("Row %d: this question names a picture (%s). Put the CSV and the pictures in one ZIP file and upload the ZIP." % (n, named[0]))
+        elif any(v not in image_names for v in named):
+            errors.append("Row %d: the picture %s is not in the ZIP file." % (n, next(v for v in named if v not in image_names)))
         else:
             questions.append({"section": section, "points": int(points), "text": text_, "options": [a, b, c, d], "correct": "ABCD".index(correct.upper()),
-                              "image": os.path.basename(image).lower(), "outcome": opt.get("outcome", ""), "explanation": opt.get("explanation", ""),
+                              **pics, "outcome": opt.get("outcome", ""), "explanation": opt.get("explanation", ""),
                               "practice": int(_yes(opt.get("practice", "")))})
     if len(questions) > MAX_QUESTIONS:
         errors.append("A bank can hold at most %d questions." % MAX_QUESTIONS)
@@ -250,7 +259,7 @@ def read_bank_upload(data):
     pictures = {os.path.basename(i.filename).lower(): i for i in infos if i is not csvs[0]}
     questions, errors = parse_bank_csv(_decode_csv(zf.read(csvs[0])), set(pictures))
     images = {}
-    for name in sorted({q["image"] for q in questions if q["image"]}):
+    for name in sorted({q[col] for q in questions for col in PIC_COLS if q[col]}):
         info = pictures[name]
         if info.file_size > MAX_IMAGE:
             errors.append("The picture %s is larger than 2 MB." % name)
@@ -490,8 +499,8 @@ class Exam:
             self._require_draft(sess, "The question bank")
             self.db.execute("DELETE FROM questions WHERE session_id=?", (sess["id"],))
             self.db.execute("DELETE FROM images WHERE session_id=? AND name<>?", (sess["id"], FORMULA_IMAGE))
-            self.db.executemany("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                [(sess["id"], q["section"], q["points"], q["text"], *q["options"], q["correct"], q["image"], q["outcome"], q["explanation"], q["practice"]) for q in questions])
+            self.db.executemany("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, outcome, explanation, practice, %s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)" % ", ".join(PIC_COLS),
+                                [(sess["id"], q["section"], q["points"], q["text"], *q["options"], q["correct"], q["outcome"], q["explanation"], q["practice"], *[q[c] for c in PIC_COLS]) for q in questions])
             self.db.executemany("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", [(sess["id"], n, m, d) for n, (m, d) in images.items()])
             # default blueprint: use every exam question; the host then lowers the counts to get a random draw
             avail = self._availability(sess["id"])
@@ -499,6 +508,11 @@ class Exam:
             practice = sum(q["practice"] for q in questions)
             self.audit("host", "bank_replaced", "%d questions" % len(questions))
         return {"ok": True, "errors": [], "count": len(questions) - practice, "practice": practice, "images": len(images)}
+
+    @staticmethod
+    def _need_options(q, has_picture):
+        if not all(text or pic for text, pic in zip(q["options"], has_picture)):
+            raise ExamError("Give all four options. An option needs text, a picture, or both.")
 
     def _clean_question(self, q):
         if not isinstance(q, dict):
@@ -510,9 +524,14 @@ class Exam:
                 raise ExamError("%s is too long." % label)
             out[key] = value.strip()
         options = q.get("options")
-        if not isinstance(options, list) or len(options) != 4 or not all(isinstance(o, str) and 0 < len(o.strip()) <= 500 for o in options):
+        if not isinstance(options, list) or len(options) != 4 or not all(isinstance(o, str) and len(o.strip()) <= 500 for o in options):
             raise ExamError("Give all four options (up to 500 characters each).")
         out["options"] = [o.strip() for o in options]
+        # an option may be left without text only when it is a picture; the editor says which ones it is about to send
+        pictured = q.get("picture_options", [])
+        if not isinstance(pictured, list) or len(pictured) > 4 or not all(isinstance(x, bool) for x in pictured):
+            raise ExamError("Invalid question.")
+        out["picture_options"] = (pictured + [False] * 4)[:4]
         if not out["section"] or not out["text"]:
             raise ExamError("The section and the question text are required.")
         if q.get("points") not in (1, 2, 4) or isinstance(q.get("points"), bool):
@@ -536,7 +555,7 @@ class Exam:
             sess = self.session()
             return {"editable": sess["status"] == "draft", "questions": [
                 {"id": r["id"], "section": r["section"], "points": r["points"], "text": r["text"], "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"],
-                 "outcome": r["outcome"], "explanation": r["explanation"], "practice": bool(r["practice"]), "image": self._image_id(sess["id"], r["image"])}
+                 "outcome": r["outcome"], "explanation": r["explanation"], "practice": bool(r["practice"]), **self._pics(sess["id"], r)}
                 for r in self.db.execute("SELECT * FROM questions WHERE session_id=? ORDER BY id", (sess["id"],))]}
 
     def save_question(self, question, question_id=None):
@@ -549,6 +568,7 @@ class Exam:
             if question_id is None:
                 if self.db.execute("SELECT COUNT(*) n FROM questions WHERE session_id=?", (sess["id"],)).fetchone()["n"] >= MAX_QUESTIONS:
                     raise ExamError("A bank can hold at most %d questions." % MAX_QUESTIONS)
+                self._need_options(q, q["picture_options"])
                 before = {b["section"]: b for b in self._blueprint(sess)}
                 question_id = self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, outcome, explanation, practice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (sess["id"],) + values).lastrowid
                 if not q["practice"]:
@@ -561,8 +581,10 @@ class Exam:
                             b["counts"][k] += 1
                     self.db.execute("UPDATE sessions SET blueprint=? WHERE id=?", (json.dumps(bp), sess["id"]))
             else:
-                if not self.db.execute("SELECT 1 FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone():
+                row = self.db.execute("SELECT * FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
+                if not row:
                     raise ExamError("Question not found.", 404)
+                self._need_options(q, [bool(row[c]) or new for c, new in zip(OPTION_PICS, q["picture_options"])])
                 self.db.execute("UPDATE questions SET section=?, points=?, text=?, a=?, b=?, c=?, d=?, correct=?, outcome=?, explanation=?, practice=? WHERE id=?", values + (question_id,))
             self._fit_blueprint(sess)
             self.audit("host", "question_saved", str(question_id))
@@ -572,20 +594,25 @@ class Exam:
         with self._tx():
             sess = self.session()
             self._require_draft(sess, "The question bank")
-            row = self.db.execute("SELECT image FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
+            row = self.db.execute("SELECT * FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
             if not row:
                 raise ExamError("Question not found.", 404)
             self.db.execute("DELETE FROM questions WHERE id=?", (question_id,))
-            self._drop_unused_image(sess, row["image"])
+            for col in PIC_COLS:
+                self._drop_unused_image(sess, row[col])
             self._fit_blueprint(sess)
             self.audit("host", "question_deleted", str(question_id))
 
     def _drop_unused_image(self, sess, name):
-        if name and not self.db.execute("SELECT 1 FROM questions WHERE session_id=? AND image=?", (sess["id"], name)).fetchone():
+        if name and not self.db.execute("SELECT 1 FROM questions q WHERE session_id=? AND " + ANY_PIC, (sess["id"], name)).fetchone():
             self.db.execute("DELETE FROM images WHERE session_id=? AND name=?", (sess["id"], name))
 
-    def set_question_image(self, question_id, data):
-        """Attach a picture to one question. Empty data removes the picture. Pictures are optional."""
+    def set_question_image(self, question_id, data, slot="q"):
+        """Attach a picture to one question: to the question itself (slot q), to an option (a to d) or to the
+        explanation (x). Empty data removes the picture. Pictures are optional."""
+        col = PIC_SLOTS.get(slot)
+        if not col:
+            raise ExamError("Not found.", 404)
         mime = image_type(data) if data else None
         if data and not mime:
             raise ExamError("The picture must be a PNG, JPEG, GIF or WebP image.")
@@ -594,15 +621,17 @@ class Exam:
         with self._tx():
             sess = self.session()
             self._require_draft(sess, "The question bank")
-            row = self.db.execute("SELECT image FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
+            row = self.db.execute("SELECT * FROM questions WHERE id=? AND session_id=?", (question_id, sess["id"])).fetchone()
             if not row:
                 raise ExamError("Question not found.", 404)
-            self.db.execute("UPDATE questions SET image='' WHERE id=?", (question_id,))
-            self._drop_unused_image(sess, row["image"])
+            if not data and col in OPTION_PICS and not row["abcd"[OPTION_PICS.index(col)]]:
+                raise ExamError("This option has no text, so it needs its picture. Type the option's text first.")
+            self.db.execute("UPDATE questions SET %s='' WHERE id=?" % col, (question_id,))
+            self._drop_unused_image(sess, row[col])
             if data:
-                name = "q%d-%s.%s" % (question_id, secrets.token_hex(4), mime.split("/")[1])
+                name = "q%d%s-%s.%s" % (question_id, "" if slot == "q" else slot, secrets.token_hex(4), mime.split("/")[1])
                 self.db.execute("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", (sess["id"], name, mime, data))
-                self.db.execute("UPDATE questions SET image=? WHERE id=?", (name, question_id))
+                self.db.execute("UPDATE questions SET %s=? WHERE id=?" % col, (name, question_id))
 
     def bank_download(self):
         """The whole bank as a ZIP (questions.csv plus pictures) that can be uploaded again later."""
@@ -612,7 +641,8 @@ class Exam:
             w = csv.writer(out)
             w.writerow(CSV_HEADER + CSV_OPTIONAL)
             for r in self.db.execute("SELECT * FROM questions WHERE session_id=? ORDER BY id", (sess["id"],)):
-                w.writerow([r["section"], r["points"], r["text"], r["a"], r["b"], r["c"], r["d"], "ABCD"[r["correct"]], r["image"], r["outcome"], r["explanation"], "yes" if r["practice"] else ""])
+                w.writerow([r["section"], r["points"], r["text"], r["a"], r["b"], r["c"], r["d"], "ABCD"[r["correct"]], r["image"], r["outcome"], r["explanation"], "yes" if r["practice"] else "",
+                            r["image_a"], r["image_b"], r["image_c"], r["image_d"], r["image_x"]])
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("questions.csv", "\ufeff" + out.getvalue())
@@ -716,6 +746,13 @@ class Exam:
     def _roster(self, session_id):
         return {r["student_id"]: r["name"] for r in self.db.execute("SELECT student_id, name FROM roster WHERE session_id=?", (session_id,))}
 
+    def _pics(self, session_id, r, explanation=True):
+        """The picture ids of one question row, in the shape every screen uses."""
+        out = {"image": self._image_id(session_id, r["image"]), "option_images": [self._image_id(session_id, r[c]) for c in OPTION_PICS]}
+        if explanation:
+            out["explanation_image"] = self._image_id(session_id, r["image_x"])
+        return out
+
     def _image_id(self, session_id, name):
         if not name:
             return None
@@ -800,6 +837,9 @@ class Exam:
                 raise ExamError("This session has already been opened.", 409)
             if sum(sum(b["counts"]) for b in self._blueprint(sess)) < 1:
                 raise ExamError("Upload questions and choose how many to use before opening the exam.")
+            empty = self.db.execute("SELECT text FROM questions WHERE session_id=? AND ((a='' AND image_a='') OR (b='' AND image_b='') OR (c='' AND image_c='') OR (d='' AND image_d=''))", (sess["id"],)).fetchone()
+            if empty:
+                raise ExamError("A question has an option with no text and no picture: \"%s\". Fix it in the question bank first." % empty["text"][:80])
             # one random pick per section and point level, made now and shared by every student
             self.db.execute("UPDATE sessions SET status='open', fixed_draw=? WHERE id=?", (json.dumps(self._draw(sess)), sess["id"]))
             self.audit("host", "exam_opened", sess["name"])
@@ -828,8 +868,8 @@ class Exam:
             new_id = self._new_session_row(name, old["duration_min"], old["pass_mark"], old["theme"], json.loads(old["blueprint"]),
                                            old["shuffle"], old["instructions"], old["formula_text"], old["practice_open"], old["same_set"], old["shuffle_order"])
             self.db.execute("UPDATE sessions SET instant_results=?, nav_rule=?, fullscreen=? WHERE id=?", (old["instant_results"], old["nav_rule"], old["fullscreen"], new_id))
-            self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) "
-                            "SELECT ?, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
+            self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, outcome, explanation, practice, %s) "
+                            "SELECT ?, section, points, text, a, b, c, d, correct, outcome, explanation, practice, %s FROM questions WHERE session_id=? ORDER BY id" % ((", ".join(PIC_COLS),) * 2), (new_id, old["id"]))
             self.db.execute("INSERT INTO images (session_id, name, mime, data) SELECT ?, name, mime, data FROM images WHERE session_id=?", (new_id, old["id"]))
             self.db.execute("INSERT INTO roster (session_id, student_id, name, code) SELECT ?, student_id, name, code FROM roster WHERE session_id=?", (new_id, old["id"]))
             self.audit("host", "session_created", name)
@@ -878,7 +918,7 @@ class Exam:
             sections = [b["section"] for b in self._blueprint(sess) if sum(b["counts"])]
             return {"duration_seconds": sess["duration_min"] * 60, "sections": sections, "nav_rule": sess["nav_rule"],
                     "instructions": sess["instructions"], "formulas": self._formulas(sess),
-                    "questions": [{"section": rows[i]["section"], "points": rows[i]["points"], "text": rows[i]["text"], "image": self._image_id(sess["id"], rows[i]["image"]),
+                    "questions": [{"section": rows[i]["section"], "points": rows[i]["points"], "text": rows[i]["text"], **self._pics(sess["id"], rows[i], False),
                                    "options": [rows[i]["a"], rows[i]["b"], rows[i]["c"], rows[i]["d"]]} for i in ids]}
 
     def _formulas(self, sess):
@@ -892,6 +932,8 @@ class Exam:
                 self.db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, ddl))
         add("sessions", "instant_results", "INTEGER NOT NULL DEFAULT 1")
         add("attempt_questions", "seconds", "REAL NOT NULL DEFAULT 0")
+        for column in PIC_COLS[1:]:                                            # pictures for options and explanations
+            add("questions", column, "TEXT NOT NULL DEFAULT ''")
         add("attempt_questions", "marked", "INTEGER NOT NULL DEFAULT 0")       # the student's own "come back to this" mark
         add("sessions", "paused_at", "REAL NOT NULL DEFAULT 0")                # when the host paused the exam for everyone; 0 = running
         add("sessions", "nav_rule", "TEXT NOT NULL DEFAULT 'free'")
@@ -1084,6 +1126,7 @@ class Exam:
                     paused=bool(sess["paused_at"]), nav_rule=sess["nav_rule"], reachable=self._reachable(sess["nav_rule"], row["pos"], sec_of),
                     marked=marked, fullscreen=bool(sess["fullscreen"]),
                     duration_seconds=int(row["deadline"] - row["started_at"]), formulas=self._formulas(sess), image=self._image_id(row["session_id"], q["image"]),
+                    option_images=[self._image_id(row["session_id"], q[OPTION_PICS[int(k)]]) for k in q["perm"]],      # in the same order as this student's options
                     section=q["section"], points=q["points"], text=q["text"], options=[[q["a"], q["b"], q["c"], q["d"]][int(k)] for k in q["perm"]],
                     chosen=None if mine is None else q["perm"].index(str(mine)),      # which option on this student's screen is theirs
                     answered=[i in chosen for i in range(total)], section_of=sec_of, answered_count=len(chosen))
@@ -1266,12 +1309,12 @@ class Exam:
     def _attempt_detail(self, row, pass_mark, roster=None):
         items = []
         rows = self.db.execute(
-            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, q.image, q.outcome, q.explanation, a.choice, a.is_correct, a.points_awarded, aq.seconds "
+            "SELECT aq.pos, q.id qid, q.section, q.points, q.text, q.a, q.b, q.c, q.d, q.correct, q.image, q.image_a, q.image_b, q.image_c, q.image_d, q.image_x, q.outcome, q.explanation, a.choice, a.is_correct, a.points_awarded, aq.seconds "
             "FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id LEFT JOIN answers a ON a.attempt_id=aq.attempt_id AND a.pos=aq.pos "
             "WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],))
         for r in rows:
             items.append({"n": r["pos"] + 1, "qid": r["qid"], "section": r["section"], "points": r["points"], "text": r["text"],
-                          "outcome": r["outcome"], "explanation": r["explanation"], "image": self._image_id(row["session_id"], r["image"]),
+                          "outcome": r["outcome"], "explanation": r["explanation"], **self._pics(row["session_id"], r),
                           "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"], "choice": r["choice"],
                           "is_correct": bool(r["is_correct"]) if r["choice"] is not None else False,
                           "awarded": r["points_awarded"] or 0, "seconds": round(r["seconds"], 1) if r["seconds"] else None})
@@ -1571,7 +1614,7 @@ class Exam:
                     item = {"n": i["n"], "section": i["section"], "points": i["points"], "outcome": i["outcome"], "is_correct": i["is_correct"], "answered": i["choice"] is not None,
                             "seconds": i["seconds"], "cohort_seconds": cohort["seconds"].get(i["qid"])}
                     if review:
-                        item.update(text=i["text"], options=i["options"], choice=i["choice"], correct=i["correct"], explanation=i["explanation"], image=i["image"])
+                        item.update(text=i["text"], options=i["options"], choice=i["choice"], correct=i["correct"], explanation=i["explanation"], image=i["image"], option_images=i["option_images"], explanation_image=i["explanation_image"])
                     items.append(item)
                 history.append({"session": row["sname"], "date": row["started_at"], "percent": d["percent"], "passed": d["passed"]})
                 reports.append({"session": row["sname"], "date": row["started_at"], "review": review, "pass_mark": row["pass_mark"], "duration_seconds": int(row["deadline"] - row["started_at"]),
@@ -1624,7 +1667,7 @@ class Exam:
                 raise ExamError("There are no practice questions for that section.", 404)
             picked = _rng.sample(rows, min(count, len(rows)))
             return {"questions": [{"id": r["id"], "section": r["section"], "points": r["points"], "text": r["text"], "options": [r["a"], r["b"], r["c"], r["d"]],
-                                   "image": self._image_id(sess["id"], r["image"])} for r in picked]}
+                                   **self._pics(sess["id"], r, False)} for r in picked]}
 
     def practice_check(self, student_id, question_id, choice):
         if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice <= 3 or not isinstance(question_id, int) or isinstance(question_id, bool):
@@ -1637,7 +1680,7 @@ class Exam:
                 raise ExamError("Question not found.", 404)
             ok = int(choice == q["correct"])
             self.db.execute("INSERT INTO practice_answers (student_id, at, section, outcome, points, is_correct) VALUES (?,?,?,?,?,?)", (student_id, time.time(), q["section"], q["outcome"], q["points"], ok))
-            return {"is_correct": bool(ok), "correct": q["correct"], "explanation": q["explanation"]}
+            return {"is_correct": bool(ok), "correct": q["correct"], "explanation": q["explanation"], "explanation_image": self._image_id(sess["id"], q["image_x"])}
 
     # ---------- pictures ----------
     def media(self, image_id, is_host=False, student_token=None, results_token=None):
@@ -1646,7 +1689,7 @@ class Exam:
             img = self.db.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
             if not img:
                 raise ExamError("Not found.", 404)
-            used = "SELECT 1 FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND q.image=?"
+            used = "SELECT 1 FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND ? IN (q.image, q.image_a, q.image_b, q.image_c, q.image_d)"      # never the explanation's picture during the exam
             allowed = is_host
             if not allowed and student_token:
                 row = self.db.execute("SELECT * FROM attempts WHERE token_hash=?", (_hash_token(student_token),)).fetchone()
@@ -1660,11 +1703,11 @@ class Exam:
                     student_id = None
                 if student_id:
                     allowed = bool(self.db.execute("SELECT 1 FROM attempts a JOIN sessions s ON s.id=a.session_id JOIN attempt_questions aq ON aq.attempt_id=a.id JOIN questions q ON q.id=aq.question_id "
-                                                   "WHERE a.student_id=? AND a.session_id=? AND s.status='closed' AND s.release='review' AND q.image=?", (student_id, img["session_id"], img["name"])).fetchone())
+                                                   "WHERE a.student_id=? AND a.session_id=? AND s.status='closed' AND s.release='review' AND " + ANY_PIC, (student_id, img["session_id"], img["name"])).fetchone())
             if not allowed:
                 sess = self.session()
                 allowed = img["session_id"] == sess["id"] and self._practice_available(sess) and bool(
-                    self.db.execute("SELECT 1 FROM questions WHERE session_id=? AND practice=1 AND image=?", (sess["id"], img["name"])).fetchone())
+                    self.db.execute("SELECT 1 FROM questions q WHERE session_id=? AND practice=1 AND " + ANY_PIC, (sess["id"], img["name"])).fetchone())
             if not allowed:
                 raise ExamError("Not found.", 404)
             return img["mime"], bytes(img["data"])

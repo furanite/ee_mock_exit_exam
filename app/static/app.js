@@ -65,6 +65,10 @@ function rich(t){
   }).join('');
 }
 const figure = id => id ? `<img class="qimg" src="/api/media/${+id}" alt="Figure for this question">` : '';
+// an option's text with its optional picture, and an explanation with its optional picture
+const optPic = id => id ? `<img class="optimg" src="/api/media/${+id}" alt="Picture for this option">` : '';
+const optHtml = (q, i) => rich(q.options[i]) + optPic(q.option_images && q.option_images[i]);
+const explainHtml = (text, img, tag) => text || img ? `<${tag||'span'} class="explain">${rich(text||'')}${img ? `<img class="qimg" src="/api/media/${+img}" alt="Picture for the explanation">` : ''}</${tag||'span'}>` : '';
 const store = { get(k){ try{ return localStorage.getItem(k); }catch(_){ return null; } }, set(k,v){ try{ localStorage.setItem(k,v); }catch(_){} } };
 
 /* ---------- student: sign-in ---------- */
@@ -279,7 +283,7 @@ function paintQuestion(animate){
       ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
       <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
     <h1 class="qtext"><span class="qno">${q.n}.</span> ${rich(q.text)}</h1>${figure(q.image)}
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt${q.chosen===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${q.chosen===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt${q.chosen===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${q.chosen===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${optHtml(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     ${q.nav_rule==='forward'?`<p class="rulenote">${ic('lock')} You cannot return to this question after you move on.</p>`:q.nav_rule==='section'&&lastOfSection(q)&&q.n<q.total?`<p class="rulenote">${ic('lock')} This is the last question of ${esc(q.section)}. You cannot return to this section after you continue.</p>`:''}
     <div class="qfoot"><button class="btn ghost" data-act="prev"${canGo(q,q.n-1)?'':' disabled'}>${ic('arrow','flip')} Previous</button>
       <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span><span class="saved" data-b="saved"></span></span>
@@ -427,7 +431,7 @@ function openFormulas(){
 /* ---------- host preview ("View as student"): runs in the browser only, nothing is sent or stored ---------- */
 function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
 function previewState(){ const p=state.preview, q=p.questions[p.i]; p.answers=p.answers||{};
-  return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left,
+  return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, option_images:q.option_images, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left,
     chosen:p.i in p.answers?p.answers[p.i]:null, answered:p.questions.map((_,k)=>k in p.answers), section_of:p.questions.map(x=>p.sections.indexOf(x.section)), answered_count:Object.keys(p.answers).length,
     paused:false, fullscreen:false, nav_rule:p.nav_rule||'free', marked:p.questions.map((_,k)=>!!(p.marked&&p.marked[k])),
     reachable:(()=>{ const so=p.questions.map(x=>p.sections.indexOf(x.section)), r=p.nav_rule||'free', nx=so.findIndex((s,k)=>k>p.i&&s!==so[p.i]); return so.map((s,k)=>r==='forward'?(k===p.i||k===p.i+1):r==='section'?(s===so[p.i]||k===nx):true); })()}; }
@@ -709,7 +713,7 @@ function attemptReport(a){
     ${a.outcomes.length?`<h2>By learning outcome</h2>${ptable(['Outcome','Points','Score'],a.outcomes.map(x=>[esc(x.outcome),`${x.got}/${x.total}`,x.percent+'%']))}`:''}
     <h2>By question weight</h2>${ptable(a.levels.map(l=>`${l.points}-point`),[a.levels.map(l=>`${l.correct} of ${l.count}`)])}
     <p><strong>Strongest:</strong> ${esc(a.strongest||'—')} · <strong>Needs work:</strong> ${esc(a.weakest||'—')}</p>
-    <h2>Question by question</h2>${ptable(['#','Section','Pts','Question','Chosen','Correct','Result','Time'],a.items.map(q=>[q.n,esc(q.section),q.points,rich(q.text),q.choice===null?'—':`${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}`,`${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}`,q.is_correct?'Right':q.choice===null?'Blank':'Wrong',q.seconds==null?'':dur(Math.round(q.seconds))]))}`;
+    <h2>Question by question</h2>${ptable(['#','Section','Pts','Question','Chosen','Correct','Result','Time'],a.items.map(q=>[q.n,esc(q.section),q.points,rich(q.text),q.choice===null?'—':`${'ABCD'[q.choice]}. ${rich(q.options[q.choice])||'(picture)'}`,`${'ABCD'[q.correct]}. ${rich(q.options[q.correct])||'(picture)'}`,q.is_correct?'Right':q.choice===null?'Blank':'Wrong',q.seconds==null?'':dur(Math.round(q.seconds))]))}`;
 }
 async function exportAll(sessionId, excel){
   const b=$(excel?'#xlsBtn':'#dlBtn'); if(b) b.disabled=true;
@@ -800,7 +804,7 @@ async function openAttempt(id){
     <div><h3 class="h3 mb12">By question weight</h3><div class="tiers">${a.levels.map(l=>`<div>${l.points}-point<b>${pct(l.percent)}</b>${l.correct} of ${l.count} correct</div>`).join('')}</div></div>
     <div><h3 class="h3 mb12">Question by question</h3><ol class="qlist">${a.items.map((q,i)=>{const ans=q.choice!==null;
       return `<li style="--i:${Math.min(i,12)}"><span class="st ${q.is_correct?'ok':ans?'bad':'none'}">${ic(q.is_correct?'check':ans?'x':'clock')}</span><span><strong>Q${q.n}</strong> · ${esc(q.section)} · ${q.points} pt · ${q.awarded} awarded${q.outcome?` · ${esc(q.outcome)}`:''}</span><span class="muted">${q.seconds==null?'':`${Math.floor(q.seconds/60)}m ${Math.round(q.seconds%60)}s`}</span>
-        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${ans?`<span class="${q.is_correct?'good':'wrong'}">Chose ${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}</span>`}</div></li>`;}).join('')}</ol></div>`);
+        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${ans?`<span class="${q.is_correct?'good':'wrong'}">Chose ${'ABCD'[q.choice]}. ${optHtml(q,q.choice)}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${optHtml(q,q.correct)}</span>`}</div></li>`;}).join('')}</ol></div>`);
   $('#aPrint').onclick=()=>printDoc(attemptReport(a));
   const ax=$('#aExtra'); if(ax) ax.onclick=()=>extraTime(a.id,a.student_id);
   requestAnimationFrame(()=>requestAnimationFrame(()=>{$$('.sbar i',wrap).forEach(e=>e.style.width=e.dataset.w+'%');const fg=$('.fg',wrap);fg.style.strokeDashoffset=fg.dataset.off;}));
@@ -811,7 +815,7 @@ const CSV_HEAD='section,points,question,option_a,option_b,option_c,option_d,corr
 async function openBank(){
   let list; try{ list=await api('GET','/api/host/questions'); }catch(x){ return hostError(x); }
   const draft=list.editable, qs=list.questions, secs=[...new Set(qs.map(q=>q.section))];
-  const nPrac=qs.filter(q=>q.practice).length, nPic=qs.filter(q=>q.image).length;
+  const nPrac=qs.filter(q=>q.practice).length, nPic=qs.filter(q=>q.image||q.explanation_image||(q.option_images||[]).some(Boolean)).length;
   const wrap=drawer('Question bank', dhead('','Question bank',draft?'Write questions here one at a time, or upload a file. The bank locks when the exam is opened.':'This session has been opened, so the bank is locked. Start a new session to change it.')+`
     <div class="tiers"><div>Exam questions<b>${qs.length-nPrac}</b>in ${new Set(qs.filter(q=>!q.practice).map(q=>q.section)).size} sections</div><div>Practice questions<b>${nPrac}</b>never used in the exam</div><div>With a picture<b>${nPic}</b>pictures are optional</div></div>
     <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a>${draft?`<a class="btn ghost plainlink" href="/host/extractor/" target="_blank" rel="noopener">${ic('bolt')} Make a bank from Word or PDF papers</a>`:''}</div>
@@ -827,7 +831,7 @@ async function openBank(){
     const show=qs.filter(q=>(!sec||q.section===sec)&&(!t||q.text.toLowerCase().includes(t)));
     el.innerHTML=show.slice(0,60).map(q=>`<li><span class="st none">${q.points}</span><span><strong>${esc(q.section)}</strong> · ${q.points} pt${q.practice?' · <span class="chip pts cnt">Practice</span>':''}${q.outcome?` · ${esc(q.outcome)}`:''}</span>
       <span>${draft?`<button class="linkbtn" data-edit="${q.id}">${ic('edit')} Edit</button><button class="linkbtn danger" data-del="${q.id}">${ic('trash')} Delete</button>`:''}</span>
-      <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.options.map((o,i)=>`<span class="${i===q.correct?'good':''}">${'ABCD'[i]}. ${rich(o)}${i===q.correct?' (correct)':''}</span>`).join('')}${q.explanation?`<span class="explain">${rich(q.explanation)}</span>`:''}</div></li>`).join('')
+      <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.options.map((o,i)=>`<span class="${i===q.correct?'good':''}">${'ABCD'[i]}. ${optHtml(q,i)}${i===q.correct?' (correct)':''}</span>`).join('')}${explainHtml(q.explanation,q.explanation_image)}</div></li>`).join('')
       +(show.length>60?`<li class="more">Showing 60 of ${show.length}. Use the section filter or search to narrow the list.</li>`:'')+(show.length?'':'<li class="more">No questions match.</li>'); };
   if(qs.length){ $('#fSec').onchange=paint; $('#fText').oninput=paint; paint();
     $('#bankList').addEventListener('click',async e=>{
@@ -857,23 +861,32 @@ async function openBank(){
   drop.addEventListener('drop',e=>send(e.dataTransfer.files[0]));
 }
 function openEditor(q, secs){
-  const n=!q; q=q||{section:store.get('lastSection')||secs[0]||'',points:1,text:'',options:['','','',''],correct:0,outcome:'',explanation:'',practice:false,image:null};
+  const n=!q; q=q||{section:store.get('lastSection')||secs[0]||'',points:1,text:'',options:['','','',''],correct:0,outcome:'',explanation:'',practice:false,image:null,option_images:[null,null,null,null],explanation_image:null};
+  const oi=q.option_images||[], PICS='image/png,image/jpeg,image/gif,image/webp';
   const wrap=drawer(n?'Add a question':'Edit question', dhead('',n?'Add a question':'Edit question','Formulas go between dollar signs, for example <code>$V = IR$</code> or <code>$\\frac{1}{2}CV^2$</code>. The preview shows what students will see.')+`
     <form id="qForm" class="qform" novalidate>
     <div class="fields"><label class="field wide">Section<input id="qSec" list="secList" maxlength="60" value="${esc(q.section)}" placeholder="e.g. Circuits"><datalist id="secList">${secs.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></label>
       <label class="field">Points<select id="qPts">${[1,2,4].map(p=>`<option ${p===q.points?'selected':''}>${p}</option>`).join('')}</select></label>
       <label class="field">Used for<select id="qPrac"><option value="0">The exam</option><option value="1" ${q.practice?'selected':''}>Practice only</option></select></label>
       <label class="field wide">Question<textarea id="qText" rows="4" maxlength="2000">${esc(q.text)}</textarea></label></div>
-    <fieldset class="optset"><legend>Options. Select the correct one.</legend>${q.options.map((o,i)=>`<label class="optrow"><input type="radio" name="qCor" value="${i}" ${i===q.correct?'checked':''} aria-label="Option ${'ABCD'[i]} is correct"><span class="letter">${'ABCD'[i]}</span><input class="qOpt" maxlength="500" value="${esc(o)}" aria-label="Option ${'ABCD'[i]}"></label>`).join('')}</fieldset>
+    <fieldset class="optset"><legend>Options. Select the correct one.</legend>${q.options.map((o,i)=>`<label class="optrow"><input type="radio" name="qCor" value="${i}" ${i===q.correct?'checked':''} aria-label="Option ${'ABCD'[i]} is correct"><span class="letter">${'ABCD'[i]}</span><input class="qOpt" maxlength="500" value="${esc(o)}" aria-label="Option ${'ABCD'[i]}"><span class="filebtn btn ghost" title="Add a picture to option ${'ABCD'[i]}">${ic('upload')}<span class="fbl">${oi[i]?'Change picture':'Picture'}</span><input type="file" class="qOptImg" accept="${PICS}" aria-label="Picture for option ${'ABCD'[i]}"></span></label>${oi[i]?`<div class="optcur" data-cur="${i}">${optPic(oi[i])}<label class="check"><input type="checkbox" class="qOptDel"><span>Remove this picture</span></label></div>`:''}`).join('')}<p class="muted helptext">An option can be text, a picture, or both. Pictures are PNG, JPEG, GIF or WebP, up to 2 MB each.</p></fieldset>
     <div class="fields"><label class="field wide">Picture (optional: PNG, JPEG, GIF or WebP, up to 2 MB)<input type="file" id="qImg" accept="image/png,image/jpeg,image/gif,image/webp"></label>
       ${q.image?`<div class="field wide">${figure(q.image)}<label class="check"><input type="checkbox" id="qImgDel"><span>Remove this picture</span></label></div>`:''}
       <label class="field wide">Learning outcome (optional)<input id="qOut" maxlength="80" value="${esc(q.outcome)}" placeholder="e.g. LO2 Circuit analysis"></label>
-      <label class="field wide">Explanation (optional; shown in practice mode and in released reviews)<textarea id="qExp" rows="3" maxlength="2000">${esc(q.explanation)}</textarea></label></div>
+      <label class="field wide">Explanation (optional; shown in practice mode and in released reviews)<textarea id="qExp" rows="3" maxlength="2000">${esc(q.explanation)}</textarea></label>
+      <label class="field wide">Picture for the explanation (optional)<input type="file" id="qExpImg" accept="${PICS}"></label>
+      ${q.explanation_image?`<div class="field wide"><img class="qimg" src="/api/media/${+q.explanation_image}" alt="Picture for the explanation"><label class="check"><input type="checkbox" id="qExpDel"><span>Remove this picture</span></label></div>`:''}</div>
     <div><h3 class="h3 mb12">Preview</h3><div class="card qprev" id="qPrev"></div></div>
     <p class="formerr" id="qErr" role="alert" hidden></p>
     <div class="btnrow"><button class="btn" type="submit">${ic('check')} Save</button>${n?`<button class="btn ghost" type="button" id="qMore">Save and add another</button>`:''}<button class="btn ghost" type="button" id="qCancel">Cancel</button></div></form>`,'wide');
   const read=()=>({section:$('#qSec').value.trim(),points:+$('#qPts').value,text:$('#qText').value.trim(),options:$$('.qOpt',wrap).map(e=>e.value.trim()),correct:+($('input[name=qCor]:checked',wrap)||{value:0}).value,outcome:$('#qOut').value.trim(),explanation:$('#qExp').value.trim(),practice:$('#qPrac').value==='1'});
-  const prev=()=>{ const v=read(); $('#qPrev').innerHTML=`<h1 class="qtext">${rich(v.text)||'<span class="muted">Your question appears here.</span>'}</h1><div class="opts">${v.options.map((o,i)=>`<div class="opt ${i===v.correct?'right':''}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span></div>`).join('')}</div>${v.explanation?`<p class="explain">${rich(v.explanation)}</p>`:''}`; };
+  // which picture each option will have after saving: a newly chosen file, the current one, or none
+  const optFile=i=>$$('.qOptImg',wrap)[i].files[0], optGone=i=>{ const c=$(`[data-cur="${i}"] .qOptDel`,wrap); return !!(c&&c.checked); };
+  const optWillHave=i=>!!optFile(i)||(!!oi[i]&&!optGone(i));
+  const shown={};          // file -> data: address, so the preview can show a picture that is not uploaded yet
+  const local=f=>{ if(!f) return ''; const k=f.name+f.size+f.lastModified; if(shown[k]) return shown[k]===1?'':`<img class="optimg" src="${shown[k]}" alt="">`; shown[k]=1; const r=new FileReader(); r.onload=()=>{ shown[k]=/^data:image\/(png|jpeg|gif|webp);base64,/.test(r.result)?r.result:1; prev(); }; r.readAsDataURL(f); return ''; };
+  const prev=()=>{ const v=read(); $$('.qOptImg',wrap).forEach((e,i)=>{ $('.fbl',e.parentNode).textContent=e.files[0]?e.files[0].name.slice(0,18):(oi[i]?'Change picture':'Picture'); });
+    $('#qPrev').innerHTML=`<h1 class="qtext">${rich(v.text)||'<span class="muted">Your question appears here.</span>'}</h1><div class="opts">${v.options.map((o,i)=>`<div class="opt ${i===v.correct?'right':''}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}${optFile(i)?local(optFile(i)):(optGone(i)?'':optPic(oi[i]))}</span></div>`).join('')}</div>${v.explanation?`<p class="explain">${rich(v.explanation)}</p>`:''}`; };
   wrap.addEventListener('input',prev); wrap.addEventListener('change',prev); prev();
   $('#qCancel').onclick=()=>openBank();
   let busy=false;
@@ -881,14 +894,21 @@ function openEditor(q, secs){
     if(busy) return; const v=read(), er=$('#qErr'), fail=m=>{er.textContent=m;er.hidden=false;er.scrollIntoView({block:'nearest'});};
     if(!v.section) return fail('Give the section a name.');
     if(!v.text) return fail('Write the question.');
-    if(v.options.some(o=>!o)) return fail('Fill in all four options.');
-    if(new Set(v.options).size<4) return fail('Two options are the same.');
-    const f=$('#qImg').files[0]; if(f&&f.size>2*1024*1024) return fail('The picture is larger than 2 MB.');
+    if(v.options.some((o,i)=>!o&&!optWillHave(i))) return fail('Fill in all four options. An option needs text, a picture, or both.');
+    const texts=v.options.filter(Boolean); if(new Set(texts).size<texts.length) return fail('Two options are the same.');
+    const f=$('#qImg').files[0], fx=$('#qExpImg').files[0];
+    if([f,fx,0,1,2,3].some(x=>{ const y=typeof x==='number'?optFile(x):x; return y&&y.size>2*1024*1024; })) return fail('A picture is larger than 2 MB.');
+    v.picture_options=[0,1,2,3].map(optWillHave);
     busy=true;
     try{
       const r=await api('POST','/api/host/question',q.id?{id:q.id,question:v}:{question:v}), id=q.id||r.id;
       if(f) await api('POST','/api/host/question-image?id='+id,undefined,f);
       else if($('#qImgDel')&&$('#qImgDel').checked) await api('POST','/api/host/question-image?id='+id,undefined,new Blob([]));
+      for(const i of [0,1,2,3]){ const slot='abcd'[i];
+        if(optFile(i)) await api('POST',`/api/host/question-image?id=${id}&slot=${slot}`,undefined,optFile(i));
+        else if(oi[i]&&optGone(i)) await api('POST',`/api/host/question-image?id=${id}&slot=${slot}`,undefined,new Blob([])); }
+      if(fx) await api('POST',`/api/host/question-image?id=${id}&slot=x`,undefined,fx);
+      else if($('#qExpDel')&&$('#qExpDel').checked) await api('POST',`/api/host/question-image?id=${id}&slot=x`,undefined,new Blob([]));
       store.set('lastSection',v.section);
       await loadDash(false); toast(`${ic('check')} Question saved.`);
       again?openEditor(null,[...new Set(secs.concat(v.section))]):openBank();
@@ -1180,7 +1200,7 @@ function renderResults(d){
     </div>
     <div class="card panel"><h2>${ic('one')} Question by question${r.review?'':' <small>the questions themselves are not shown</small>'}</h2>
       ${r.review?`<ol class="qlist">${r.items.map(q => `<li><span class="st ${q.is_correct?'ok':q.answered?'bad':'none'}">${ic(q.is_correct?'check':q.answered?'x':'clock')}</span><span><strong>Q${q.n}</strong> · ${esc(q.section)} · ${q.points} pt</span><span class="muted">${q.seconds==null?'':dur(Math.round(q.seconds))}</span>
-        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.answered?`<span class="${q.is_correct?'good':'wrong'}">You chose ${'ABCD'[q.choice]}. ${rich(q.options[q.choice])}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${rich(q.options[q.correct])}</span>`}${q.explanation?`<span class="explain">${rich(q.explanation)}</span>`:''}</div></li>`).join('')}</ol>`
+        <div class="qd"><p>${rich(q.text)}</p>${figure(q.image)}${q.answered?`<span class="${q.is_correct?'good':'wrong'}">You chose ${'ABCD'[q.choice]}. ${optHtml(q,q.choice)}</span>`:`<span class="muted">Not answered</span>`}${q.is_correct?'':`<span class="good">Correct: ${'ABCD'[q.correct]}. ${optHtml(q,q.correct)}</span>`}${explainHtml(q.explanation,q.explanation_image)}</div></li>`).join('')}</ol>`
       :`<div class="qdots">${r.items.map(q => `<span class="${q.is_correct?'ok':q.answered?'bad':'none'}" title="Q${q.n}, ${esc(q.section)}, ${q.points} pt">${q.n}</span>`).join('')}</div><p class="muted small">Green is right, red is wrong, grey is unanswered.</p>`}</div>`;
   }
   const hist = d.history.length > 1 ? `<div class="card panel"><h2>${ic('chart')} My progress across mock exams</h2><div class="sbars">${d.history.map((h,i) => `<div class="sbar"><span>${esc(h.session)}</span><div class="tr"><i style="--i:${i}" data-w="${h.percent}"></i></div><b>${h.percent}%</b></div>`).join('')}</div>
@@ -1224,7 +1244,7 @@ function practiceQuestion(){
   app.innerHTML = `<section class="view practice"><div class="strip"><span><span class="lbl">Practice</span> · <strong>${esc(q.section)}</strong></span><div class="progress"><i style="width:${prac.i/prac.qs.length*100}%"></i></div><span>Question <strong>${prac.i+1}</strong> of ${prac.qs.length}</span><span>${prac.right} right so far</span></div>
     <div class="qwrap solo"><article class="card qcard in" id="pcard"><div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span></div>
       <h1 class="qtext">${rich(q.text)}</h1>${figure(q.image)}
-      <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i) => `<label class="opt" style="--i:${i}"><input type="radio" name="pans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+      <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i) => `<label class="opt" style="--i:${i}"><input type="radio" name="pans" value="${i}"><span class="letter">${'ABCD'[i]}</span><span class="txt">${optHtml(q,i)}</span><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
       <div id="pFeedback" aria-live="polite"></div>
       <div class="qfoot"><span class="note">${ic('bolt')} Practice only. Nothing here is recorded against the exam.</span><button class="btn" id="pCheck" disabled>Check answer</button></div></article></div></section>`;
   let checked = false;
@@ -1236,7 +1256,7 @@ function practiceQuestion(){
       const r = await api('POST','/api/practice/check',{student_id:prac.sid, id:q.id, choice:+sel.value});
       checked = true; if(r.is_correct) prac.right++; prac.log.push({section:q.section, ok:r.is_correct});
       $$('#pcard .opt').forEach((o,k) => { o.classList.remove('sel'); o.classList.toggle('right', k === r.correct); o.classList.toggle('wrongpick', k === +sel.value && !r.is_correct); $('input',o).disabled = true; });
-      $('#pFeedback').innerHTML = `<div class="feedback ${r.is_correct?'ok':'bad'}"><strong>${ic(r.is_correct?'check':'x')} ${r.is_correct?'Correct.':`Not quite. The answer is ${'ABCD'[r.correct]}.`}</strong>${r.explanation?`<p>${rich(r.explanation)}</p>`:''}</div>`;
+      $('#pFeedback').innerHTML = `<div class="feedback ${r.is_correct?'ok':'bad'}"><strong>${ic(r.is_correct?'check':'x')} ${r.is_correct?'Correct.':`Not quite. The answer is ${'ABCD'[r.correct]}.`}</strong>${r.explanation?`<p>${rich(r.explanation)}</p>`:''}${r.explanation_image?`<img class="qimg" src="/api/media/${+r.explanation_image}" alt="Picture for the explanation">`:''}</div>`;
       $('#pCheck').textContent = prac.i === prac.qs.length - 1 ? 'See my summary' : 'Next question'; $('#pCheck').focus();
     }catch(x){ toast(esc(x.message)); }
   };

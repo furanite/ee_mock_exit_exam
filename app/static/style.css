@@ -678,3 +678,17 @@ body.live-open{overflow:hidden}
 #printArea .slip{border:1px dashed #777;padding:14px;display:flex;flex-direction:column;gap:3px;font-size:12px;break-inside:avoid}
 #printArea .slip b{font-size:15px}
 #printArea .slip strong{font:700 24px ui-monospace,Consolas,monospace;letter-spacing:.15em}
+
+/* ---------- pictures in options and explanations ---------- */
+.optimg{display:block;width:auto;height:auto;max-width:100%;max-height:170px;object-fit:contain;margin:6px 0 2px;border-radius:6px;background:#fff;border:1px solid var(--line)}
+.txt:has(.optimg){min-width:0}
+.qlist .optimg,.qd .optimg{max-height:110px}
+.explain .qimg{max-height:220px;margin:8px 0 2px}
+.filebtn{position:relative;overflow:hidden;flex:none;min-height:44px;padding:8px 12px;font-size:13px;gap:6px;cursor:pointer}
+.filebtn svg{width:16px;height:16px}
+.filebtn input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:0}
+.filebtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.optcur{display:flex;gap:14px;align-items:center;margin:-2px 0 6px 58px}
+.optcur .optimg{max-height:70px;margin:0}
+@media (max-height:760px){ body .opt .optimg{max-height:16vh} }
+@media (min-width:900px){ #qcard .opts:has(.optimg){display:grid;grid-template-columns:1fr 1fr;gap:10px} #qcard .opts:has(.optimg) .optimg{max-height:120px} }

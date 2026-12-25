@@ -476,7 +476,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_host_question_image(self):
         self._require_host(True)
-        self.app.exam.set_question_image(self._int_param("id"), self._body(MAX_UPLOAD))
+        slot = parse_qs(urlsplit(self.path).query).get("slot", ["q"])[0]
+        self.app.exam.set_question_image(self._int_param("id"), self._body(MAX_UPLOAD), slot)
         self._json(200, {"ok": True})
 
     def _get_host_bank_download(self):

@@ -10,6 +10,7 @@ The version number is shown under the author's name on every screen.
 - Students can mark a question for review; the question list shows the marks.
 - New setting "Moving between questions": free, by section, or forward only.
 - New setting to take the exam in full screen, with a cover and a report to the host when a student leaves it.
+- Pictures in answer options and in explanations, from a ZIP upload (new optional columns) or added in the question editor. An option can be text, a picture, or both.
 - Sign-in codes: an exam code for the room, and optional personal codes printed on slips, so one student cannot sign in as another.
 - Several host accounts under the main account "admin", and an activity log that names who did what.
 
