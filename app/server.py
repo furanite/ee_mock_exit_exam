@@ -484,6 +484,12 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
 
+    def _get_host_bank_template(self):
+        self._require_host(False)
+        import report_xlsx
+        self._send(200, report_xlsx.bank_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   extra=[("Content-Disposition", 'attachment; filename="question-bank-template.xlsx"')])
+
     def _get_host_roster(self):
         self._require_host(False)
         self._json(200, self.app.exam.roster_list())

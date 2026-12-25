@@ -11,6 +11,7 @@ The version number is shown under the author's name on every screen.
 - New setting "Moving between questions": free, by section, or forward only.
 - New setting to take the exam in full screen, with a cover and a report to the host when a student leaves it.
 - Pictures in answer options and in explanations, from a ZIP upload (new optional columns) or added in the question editor. An option can be text, a picture, or both.
+- The question bank can be uploaded as an Excel workbook (.xlsx), alone or in a ZIP with pictures. An Excel template with drop-down lists can be downloaded from the bank screen.
 - Sign-in codes: an exam code for the room, and optional personal codes printed on slips, so one student cannot sign in as another.
 - Several host accounts under the main account "admin", and an activity log that names who did what.
 

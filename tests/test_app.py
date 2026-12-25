@@ -1041,6 +1041,81 @@ class OptionAndExplanationPictures(Base):
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM images").fetchone()["n"], 0)
 
 
+def make_xlsx(rows, header=None, strings=True):
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "vendor"))
+    import xlsxwriter
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True, "strings_to_numbers": False})
+    ws = wb.add_worksheet()
+    for r, row in enumerate([header or exam_core.CSV_HEADER] + rows):
+        for c, value in enumerate(row):
+            ws.write(r, c, value)
+    wb.close()
+    return buf.getvalue()
+
+
+class ExcelBankUpload(Base):
+    ROW = ["Circuits", 2, "What is $V$ across 2 Ω, with a comma?", "6 V", 5, "1.5 V", "0.67 V", "A"]
+
+    def test_workbook_uploads_like_a_csv(self):
+        h = self.host()
+        data = h.post("/api/host/bank", raw=make_xlsx([self.ROW, ["Digital", 1.0, "Second", "a", "b", "c", "d", "d"]]))[1]
+        self.assertEqual((data["ok"], data["count"]), (True, 2), data)
+        q = h.get("/api/host/questions")[1]["questions"]
+        self.assertEqual((q[0]["points"], q[0]["options"][1], q[0]["text"], q[1]["correct"]), (2, "5", "What is $V$ across 2 Ω, with a comma?", 3))
+
+    def test_template_downloads_and_uploads_as_it_is(self):
+        h = self.host()
+        status, _, body, headers = h.get("/api/host/bank-template")
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b"PK"))
+        self.assertEqual(Client(self.port).get("/api/host/bank-template")[0], 401)
+        data = h.post("/api/host/bank", raw=body)[1]
+        self.assertEqual((data["ok"], data["count"], data["practice"]), (True, 1, 1), data)
+
+    def test_workbook_with_pictures_goes_in_a_zip(self):
+        h = self.host()
+        head = exam_core.CSV_HEADER + ["image", "image_b"]
+        book = make_xlsx([self.ROW + ["fig.png", "b.png"]], head)
+        data = h.post("/api/host/bank", raw=book)[1]
+        self.assertIn("Put the Excel file and the pictures in one ZIP", data["errors"][0])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("bank.xlsx", book)
+            zf.writestr("fig.png", PNG)
+            zf.writestr("b.png", PNG + b"1")
+        data = h.post("/api/host/bank", raw=buf.getvalue())[1]
+        self.assertEqual((data["ok"], data["images"]), (True, 2), data)
+
+    def test_bad_rows_and_hostile_workbooks_are_refused_with_a_message(self):
+        h = self.host()
+        data = h.post("/api/host/bank", raw=make_xlsx([["Circuits", 3, "Q", "a", "b", "c", "d", "A"]]))[1]
+        self.assertIn("Row 2: points must be 1, 2 or 4", data["errors"][0])
+        self.assertIn(".xls", h.post("/api/host/bank", raw=b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 100)[1]["errors"][0])
+        good = make_xlsx([self.ROW])
+
+        def rebuilt(change):
+            src, out = zipfile.ZipFile(io.BytesIO(good)), io.BytesIO()
+            with zipfile.ZipFile(out, "w") as zf:
+                for name in src.namelist():
+                    blob = change(name, src.read(name))
+                    if blob is not None:
+                        zf.writestr(name, blob)
+            return out.getvalue()
+        bomb = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>&b;</t></si></sst>'
+        cases = {"entities": rebuilt(lambda n, b: bomb if n == "xl/sharedStrings.xml" else b),
+                 "broken xml": rebuilt(lambda n, b: b[:40] if n.startswith("xl/worksheets/") else b),
+                 "no sheet": rebuilt(lambda n, b: None if n.startswith("xl/worksheets/") else b),
+                 "bad string index": rebuilt(lambda n, b: b"<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'/>" if n == "xl/sharedStrings.xml" else b),
+                 "path escape": rebuilt(lambda n, b: b.replace(b"worksheets/sheet1.xml", b"../../etc/passwd") if n.endswith("workbook.xml.rels") else b)}
+        for label, blob in cases.items():
+            status, data, _, _ = h.post("/api/host/bank", raw=blob)
+            self.assertEqual((status, data["ok"]), (200, False), label)
+            self.assertIn("Excel file", data["errors"][0], label)
+        self.assertEqual(h.get("/api/host/questions")[1]["questions"], [])
+
+
 class SignInCodesAndAccounts(Base):
     def test_exam_code_shown_by_the_invigilator(self):
         h = self.open_exam()

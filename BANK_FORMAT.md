@@ -7,7 +7,8 @@ The same file works in every version: the Raspberry Pi exam app, the GitHub demo
 Upload either of these:
 
 - **A CSV file**, when no question has a picture.
-- **A ZIP file** holding exactly one CSV file plus the pictures it names, when any question has a picture. The files may sit in folders inside the ZIP; pictures are matched by file name only, ignoring upper and lower case.
+- **An Excel workbook (.xlsx)**, Pi app only for now: the first sheet, with the same header row and columns as the CSV. Only cell values are read. Old .xls files are refused.
+- **A ZIP file** holding exactly one CSV file (on the Pi app, or one Excel workbook) plus the pictures it names, when any question has a picture. The files may sit in folders inside the ZIP; pictures are matched by file name only, ignoring upper and lower case.
 
 ## Columns
 

@@ -16,6 +16,7 @@ import statistics
 import threading
 import time
 import zipfile
+from xml.etree import ElementTree
 
 POINT_LEVELS = (1, 2, 4)
 THEMES = ("A", "B", "C", "E", "F", "G", "H", "I", "J")
@@ -241,9 +242,112 @@ def image_type(data):
     return None
 
 
+class XlsxError(Exception):
+    pass
+
+
+_X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_XR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _xlsx_xml(zf, name, limit=MAX_ZIP_UNPACKED):
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        raise XlsxError("The Excel file is damaged or is not an .xlsx workbook.")
+    if info.file_size > limit:
+        raise XlsxError("The Excel file is too large.")
+    blob = zf.read(info)
+    if b"<!DOCTYPE" in blob or b"<!ENTITY" in blob:          # a real workbook never has these; they are how XML attacks start
+        raise XlsxError("The Excel file is damaged or is not an .xlsx workbook.")
+    try:
+        return ElementTree.fromstring(blob)
+    except ElementTree.ParseError:
+        raise XlsxError("The Excel file is damaged or is not an .xlsx workbook.")
+
+
+def xlsx_to_csv(data):
+    """The first worksheet of an Excel (.xlsx) workbook as CSV text. Only cell values are read: no formulas are
+    run, no macros, no links. Raises XlsxError with a message for the host."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise XlsxError("The Excel file is damaged.")
+    if sum(i.file_size for i in zf.infolist()) > MAX_ZIP_UNPACKED:
+        raise XlsxError("The Excel file is too large.")
+    names = set(zf.namelist())
+    book = _xlsx_xml(zf, "xl/workbook.xml")
+    sheet = book.find("%ssheets/%ssheet" % (_X, _X))
+    path = "xl/worksheets/sheet1.xml"
+    if sheet is not None and "xl/_rels/workbook.xml.rels" in names:
+        for rel in _xlsx_xml(zf, "xl/_rels/workbook.xml.rels"):
+            if rel.get("Id") == sheet.get(_XR + "id"):
+                target = rel.get("Target", "").lstrip("/")
+                path = target if target.startswith("xl/") else "xl/" + target
+    path = os.path.normpath(path).replace(os.sep, "/")
+    if not path.startswith("xl/"):
+        raise XlsxError("The Excel file is damaged or is not an .xlsx workbook.")
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        for si in _xlsx_xml(zf, "xl/sharedStrings.xml"):
+            # the text sits in <t> directly, or in <r><t> runs when part of the cell is bold; <rPh> is a reading aid, not text
+            shared.append("".join(t.text or "" for part in si if part.tag in (_X + "t", _X + "r")
+                                  for t in ([part] if part.tag == _X + "t" else part.iter(_X + "t"))))
+    rows = []
+    for row in _xlsx_xml(zf, path).iter(_X + "row"):
+        cells = {}
+        for n, c in enumerate(row.iter(_X + "c")):
+            ref = c.get("r", "")
+            col = 0
+            for ch in ref:
+                if ch.isalpha():
+                    col = col * 26 + (ord(ch.upper()) - 64)
+            col = col - 1 if col else n
+            if col >= 40:
+                continue
+            kind, v = c.get("t", "n"), c.find(_X + "v")
+            if kind == "inlineStr":
+                value = "".join(t.text or "" for t in c.iter(_X + "t"))
+            elif v is None or v.text is None:
+                value = ""
+            elif kind == "s":
+                try:
+                    value = shared[int(v.text)]
+                except (ValueError, IndexError):
+                    raise XlsxError("The Excel file is damaged.")
+            elif kind == "b":
+                value = "yes" if v.text == "1" else "no"
+            elif kind == "n":
+                value = v.text
+                try:                                             # Excel stores 2 as "2" but sometimes as "2.0" or "2E0"
+                    f = float(value)
+                    if f == int(f) and abs(f) < 1e15:
+                        value = str(int(f))
+                except (ValueError, OverflowError):
+                    pass
+            else:
+                value = v.text
+            cells[col] = value.replace("_x000D_", "").strip()
+        if any(cells.values()):
+            rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
+        if len(rows) > MAX_QUESTIONS + 500:
+            raise XlsxError("The Excel sheet has too many rows.")
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return out.getvalue()
+
+
+def _is_xlsx(zf):
+    names = set(zf.namelist())
+    return "[Content_Types].xml" in names and "xl/workbook.xml" in names
+
+
 def read_bank_upload(data):
-    """Accepts a CSV file, or a ZIP holding one CSV plus pictures. Returns (questions, images, errors)."""
+    """Accepts a CSV file, an Excel (.xlsx) workbook, or a ZIP holding one CSV or Excel file plus pictures.
+    Returns (questions, images, errors)."""
     if not data.startswith(b"PK\x03\x04"):
+        if data.startswith(b"\xd0\xcf\x11\xe0"):
+            return [], {}, ["This is an old Excel file (.xls). In Excel choose Save As and pick Excel Workbook (.xlsx) or CSV."]
         questions, errors = parse_bank_csv(_decode_csv(data))
         return questions, {}, errors
     try:
@@ -253,11 +357,19 @@ def read_bank_upload(data):
         return [], {}, ["The ZIP file is damaged."]
     if len(infos) > 2500 or sum(i.file_size for i in infos) > MAX_ZIP_UNPACKED:
         return [], {}, ["The ZIP file holds too much. Keep it under 60 MB unpacked."]
-    csvs = [i for i in infos if i.filename.lower().endswith(".csv")]
-    if len(csvs) != 1:
-        return [], {}, ["The ZIP file must hold exactly one CSV file; this one holds %d." % len(csvs)]
-    pictures = {os.path.basename(i.filename).lower(): i for i in infos if i is not csvs[0]}
-    questions, errors = parse_bank_csv(_decode_csv(zf.read(csvs[0])), set(pictures))
+    try:
+        if _is_xlsx(zf):                                         # an Excel workbook on its own: questions without pictures
+            questions, errors = parse_bank_csv(xlsx_to_csv(data))
+            return questions, {}, [e.replace("Put the CSV and the pictures in one ZIP file", "Put the Excel file and the pictures in one ZIP file") for e in errors]
+        sheets = [i for i in infos if i.filename.lower().endswith((".csv", ".xlsx")) and not os.path.basename(i.filename).startswith("~$")]
+        if len(sheets) != 1:
+            return [], {}, ["The ZIP file must hold exactly one CSV or Excel file with the questions; this one holds %d." % len(sheets)]
+        csvs = sheets
+        pictures = {os.path.basename(i.filename).lower(): i for i in infos if i is not csvs[0]}
+        table = xlsx_to_csv(zf.read(csvs[0])) if csvs[0].filename.lower().endswith(".xlsx") else _decode_csv(zf.read(csvs[0]))
+    except XlsxError as exc:
+        return [], {}, [str(exc)]
+    questions, errors = parse_bank_csv(table, set(pictures))
     images = {}
     for name in sorted({q[col] for q in questions for col in PIC_COLS if q[col]}):
         info = pictures[name]

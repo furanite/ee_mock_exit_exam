@@ -425,3 +425,38 @@ def _dashboard(wb, ws, data, f, ov, done, sections, outcomes):
     ws.set_paper(9)
     ws.fit_to_pages(1, 1)
     ws.set_footer("&L%s&RPage &P of &N" % ses["name"].replace("&", "&&"))
+
+
+def bank_template():
+    """An Excel workbook with the bank's columns, two example rows and drop-down lists, for departments that
+    prefer Excel to a CSV file. It uploads as it is."""
+    from exam_core import CSV_HEADER, CSV_OPTIONAL
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    ws = wb.add_worksheet("Questions")
+    head = wb.add_format({"bold": True, "bg_color": "#0C2A4D", "font_color": "#FFFFFF", "border": 1, "text_wrap": True, "valign": "top"})
+    optional = wb.add_format({"bold": True, "bg_color": "#F4E3D7", "font_color": "#0C2A4D", "border": 1, "text_wrap": True, "valign": "top"})
+    wrap = wb.add_format({"text_wrap": True, "valign": "top"})
+    for col, name in enumerate(CSV_HEADER + CSV_OPTIONAL):
+        ws.write(0, col, name, head if col < len(CSV_HEADER) else optional)
+    ws.set_column(0, 0, 20, wrap); ws.set_column(1, 1, 8, wrap); ws.set_column(2, 2, 60, wrap); ws.set_column(3, 6, 22, wrap); ws.set_column(7, 7, 9, wrap); ws.set_column(8, 16, 18, wrap)
+    ws.write_row(1, 0, ["Circuits", 1, "Which quantity is measured in siemens?", "Resistance", "Conductance", "Inductance", "Capacitance", "B", "", "LO1 Circuits", "Conductance is 1/R.", "no"])
+    ws.write_row(2, 0, ["Circuits", 2, "What is $V$ across 2 Ω carrying 3 A?", "6 V", "5 V", "1.5 V", "0.67 V", "A", "", "", "", "yes"])
+    ws.data_validation(1, 1, 2500, 1, {"validate": "list", "source": [1, 2, 4], "error_message": "Points must be 1, 2 or 4."})
+    ws.data_validation(1, 7, 2500, 7, {"validate": "list", "source": ["A", "B", "C", "D"], "error_message": "Correct must be A, B, C or D."})
+    ws.data_validation(1, 11, 2500, 11, {"validate": "list", "source": ["yes", "no"]})
+    ws.freeze_panes(1, 0)
+    notes = wb.add_worksheet("How to use")
+    notes.set_column(0, 0, 110, wrap)
+    for i, line in enumerate([
+            "Write one question per row on the Questions sheet. Only the first sheet is read.",
+            "The dark blue columns are required. The others are optional and may be left empty or deleted.",
+            "Points must be 1, 2 or 4. Correct is A, B, C or D. Practice = yes keeps a question for practice only.",
+            "Formulas in a question go between dollar signs, for example $V = IR$.",
+            "Pictures: type the picture's file name (for example fig1.png) in the image column, or in image_a to image_d for an option,",
+            "or in explanation_image. Then put this workbook and the pictures in one ZIP file and upload the ZIP.",
+            "Pictures pasted into Excel cells are not read. Without pictures, upload this workbook as it is.",
+            "Delete the two example rows before you upload."]):
+        notes.write(i, 0, line)
+    wb.close()
+    return buf.getvalue()
