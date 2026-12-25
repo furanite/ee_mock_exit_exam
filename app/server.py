@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exam_core import Exam, ExamError  # noqa: E402
+from exam_core import Exam, ExamError, OWNER  # noqa: E402
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 MAX_JSON = 128 * 1024            # the longest formula sheet plus instructions, in any alphabet
@@ -122,6 +122,7 @@ class App:
         self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
         self.host_fail_all = RateLimiter(30, 15 * 60)    # and 30 in total, whatever the address
         self.student_login_ip = RateLimiter(60, 60)
+        self.code_fail_ip = RateLimiter(40, 15 * 60)     # wrong exam or personal codes per address (a lab may share one address)
         self.requests_ip = RateLimiter(3000, 60)         # high enough for a whole lab that shares one address behind a router
         self.results_fail_ip = RateLimiter(10, 15 * 60)   # wrong result codes per address
         self.results_fail_id = RateLimiter(5, 15 * 60)    # and per student ID
@@ -201,8 +202,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("X-Requested-With") == "exam"
 
     def _host_csrf(self):
-        """Returns the CSRF token when the request carries a valid host session."""
-        return self.app.exam.host_check(self._cookie("hx"))
+        """Returns the CSRF token when the request carries a valid host session, and notes which account is acting."""
+        who = self.app.exam.host_who(self._cookie("hx"))
+        self.app.exam.acting.name = who[0] if who else None
+        return who[1] if who else None
 
     def _require_host(self, write):
         csrf = self._host_csrf()
@@ -223,6 +226,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method):
         app, ip = self.app, self.client_address[0]
+        app.exam.acting.name = None      # set again by _host_csrf when this request carries a host session
         if not app.slots.acquire(blocking=False):
             return self._error(503, "The server is busy. Please try again.")
         try:
@@ -287,8 +291,29 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.student_login_ip.blocked(ip):
             raise ExamError("Too many sign-in attempts. Please wait a minute.", 429)
         self.app.student_login_ip.hit(ip)
-        token = self.app.exam.student_login(self._json_body().get("student_id"))
+        data = self._json_body()
+        token = self._guarded_codes(lambda: self.app.exam.student_login(data.get("student_id"), data.get("exam_code"), data.get("personal_code")))
         self._json(200, self.app.exam.student_state(token), extra=[self._set_cookie("sx", token, 12 * 3600)])
+
+    def _guarded_codes(self, call):
+        """Wrong sign-in codes are counted per address, so a code cannot be found by trying them all."""
+        ip = self.client_address[0]
+        if self.app.code_fail_ip.blocked(ip):
+            raise ExamError("Too many wrong codes from this computer. Wait 15 minutes or ask the invigilator.", 429)
+        try:
+            return call()
+        except ExamError as exc:
+            if "code is not right" in exc.message:
+                self.app.code_fail_ip.hit(ip)
+            raise
+
+    def _post_student_check(self):
+        ip = self.client_address[0]
+        if self.app.student_login_ip.blocked(ip):
+            raise ExamError("Too many sign-in attempts. Please wait a minute.", 429)
+        self.app.student_login_ip.hit(ip)
+        data = self._json_body()
+        self._json(200, self._guarded_codes(lambda: self.app.exam.student_check(data.get("student_id"), data.get("exam_code"), data.get("personal_code"))))
 
     def _get_student_state(self):
         self._json(200, self.app.exam.student_state(self._cookie("sx")))
@@ -358,18 +383,48 @@ class Handler(BaseHTTPRequestHandler):
         app, ip = self.app, self.client_address[0]
         if app.host_fail_ip.blocked(ip) or app.host_fail_all.blocked("all"):
             raise ExamError("Too many wrong passwords. Host sign-in is locked for 15 minutes.", 429)
-        result = app.exam.host_login(self._json_body().get("password"))
+        data = self._json_body()
+        result = app.exam.host_login(data.get("password"), data.get("username"))
         if not result:
             app.host_fail_ip.hit(ip)
             app.host_fail_all.hit("all")
             time.sleep(0.5)
-            raise ExamError("Wrong password.", 401)
+            raise ExamError("Wrong username or password.", 401)
         app.host_fail_ip.clear(ip)
         self._json(200, {"csrf": result[1]}, extra=[self._set_cookie("hx", result[0], 8 * 3600)])
 
     def _get_host_me(self):
-        csrf = self._host_csrf()
-        self._json(200, {"signed_in": bool(csrf), "csrf": csrf})
+        who = self.app.exam.host_who(self._cookie("hx"))
+        self._json(200, {"signed_in": bool(who), "csrf": who[1] if who else None, "username": who[0] if who else None, "owner": bool(who) and who[0] == OWNER})
+
+    def _require_owner(self):
+        self._require_host(True)
+        if self.app.exam.host_who(self._cookie("hx"))[0] != OWNER:
+            raise ExamError("Only the main account (admin) can do this.", 403)
+
+    def _get_host_accounts(self):
+        self._require_host(False)
+        who = self.app.exam.host_who(self._cookie("hx"))[0]
+        self._json(200, {"username": who, "owner": who == OWNER, "accounts": self.app.exam.host_accounts() if who == OWNER else [],
+                         "activity": self.app.exam.activity() if who == OWNER else []})
+
+    def _post_host_account(self):
+        self._require_owner()
+        data = self._json_body()
+        self._json(200, self.app.exam.host_account_save(data.get("username"), data.get("password")))
+
+    def _post_host_account_remove(self):
+        self._require_owner()
+        self.app.exam.host_account_remove(self._json_body().get("username"))
+        self._json(200, {"ok": True})
+
+    def _post_host_exam_code(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.set_access_code(self._json_body().get("mode")))
+
+    def _post_host_roster_codes(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.roster_codes(self._json_body().get("replace_all") is True))
 
     def _post_host_logout(self):
         self._require_host(True)
@@ -505,9 +560,10 @@ class Handler(BaseHTTPRequestHandler):
     def _post_host_password(self):
         self._require_host(True)
         data = self._json_body()
-        if not self.app.exam.host_login(data.get("current")):
+        who = self.app.exam.host_who(self._cookie("hx"))[0]
+        if not self.app.exam.host_login(data.get("current"), who):
             raise ExamError("The current password is wrong.", 401)
-        self.app.exam.set_password(data.get("new"))
+        self.app.exam.host_own_password(who, data.get("new"))
         self._json(200, {"ok": True}, extra=[self._set_cookie("hx", "", 0)])
 
     def _session_choice(self):

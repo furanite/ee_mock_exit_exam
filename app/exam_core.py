@@ -39,6 +39,9 @@ The timer starts when you press Start and does not pause.
 Every question has four options and exactly one correct answer. There is no penalty for a wrong answer, so answer every question.
 Use only the on-screen calculator and the formula sheet. Phones, notes and other websites are not allowed.
 Stay in this window until you submit. Leaving the exam window is reported to the invigilator."""
+OWNER = "admin"                                   # the main host account
+HOST_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{2,19}\Z")
+SIGNIN_CODE_RE = re.compile(r"[A-Z0-9]{4,12}\Z")
 STUDENT_ID_RE = re.compile(r"[0-9]{5,12}\Z")     # \Z, not $: $ would also accept an ID followed by a line break
 MAX_QUESTIONS = 2000
 _rng = secrets.SystemRandom()
@@ -137,6 +140,9 @@ def hash_password(password, salt=None):
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
     return "scrypt$%s$%s" % (salt.hex(), digest.hex())
+
+
+DUMMY_HASH = hash_password("not a real password")
 
 
 def verify_password(password, stored):
@@ -259,25 +265,29 @@ def read_bank_upload(data):
 
 
 def parse_roster_csv(text):
-    """A roster is a CSV with the columns student_id,name. Returns (rows, errors)."""
+    """A roster is a CSV with the columns student_id,name and optionally code. Returns (rows, errors)."""
     try:
         rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text.lstrip("\ufeff"), newline="")) if any(c.strip() for c in r)]
     except csv.Error as exc:
         return [], ["The file is not valid CSV: %s" % exc]
-    if not rows or [h.lower() for h in rows[0][:2]] != ["student_id", "name"]:
-        return [], ["Row 1: the header row must be: student_id,name"]
+    head = [h.lower() for h in rows[0][:3]] if rows else []
+    if head[:2] != ["student_id", "name"] or (len(head) > 2 and head[2] not in ("code", "")):
+        return [], ["Row 1: the header row must be: student_id,name (and optionally a third column: code)"]
     out, errors, seen = [], [], set()
     for n, row in enumerate(rows[1:], start=2):
-        sid, name = (row + [""])[:2]
+        sid, name, code = (row + ["", ""])[:3]
+        code = code.upper().replace(" ", "")
         if not STUDENT_ID_RE.match(sid):
             errors.append("Row %d: the student ID must be 5 to 12 digits." % n)
         elif sid in seen:
             errors.append("Row %d: student ID %s appears twice." % (n, sid))
         elif len(name) > 80:
             errors.append("Row %d: the name is too long." % n)
+        elif code and not SIGNIN_CODE_RE.match(code):
+            errors.append("Row %d: a sign-in code is 4 to 12 letters and digits." % n)
         else:
             seen.add(sid)
-            out.append((sid, name))
+            out.append((sid, name, code))
     if len(out) > 5000:
         errors.append("A roster can hold at most 5000 students.")
     return out, errors
@@ -305,7 +315,8 @@ class Exam:
         self.db.executescript(SCHEMA)
         self._migrate()
         self.cohorts = {}       # session id -> class averages of a closed session, which can no longer change
-        self.presence = {}      # attempt id -> {"seen": time, "away": bool}; live monitoring only, never stored
+        self.presence = {}
+        self.acting = threading.local()      # attempt id -> {"seen": time, "away": bool}; live monitoring only, never stored
         try:
             os.chmod(os.path.join(self.data_dir, "exam.sqlite3"), 0o600)
         except OSError:
@@ -321,6 +332,8 @@ class Exam:
         return _Tx(self)
 
     def audit(self, actor, action, detail=""):
+        if actor == "host":      # which host account did it; set for each request by the server
+            actor = getattr(self.acting, "name", None) or "host"
         self.db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?,?,?,?)", (time.time(), actor, action, str(detail)[:500]))
 
     def get_meta(self, key):
@@ -371,26 +384,90 @@ class Exam:
             self.db.execute("DELETE FROM host_sessions")
             self.audit("host", "password_changed")
 
-    def host_login(self, password):
-        stored = self.get_meta("host_password")
-        if not stored or not isinstance(password, str) or len(password) > 200 or not verify_password(password, stored):
+    def host_login(self, password, username=None):
+        """The main account is "admin" (its password is set on the Pi itself). The owner can add more host accounts."""
+        username = (username or OWNER).strip().lower() if isinstance(username, str) or username is None else None
+        stored = None
+        if username == OWNER:
+            stored = self.get_meta("host_password")
+        elif username and HOST_NAME_RE.match(username):
+            with self.lock:
+                row = self.db.execute("SELECT pw_hash FROM hosts WHERE username=?", (username,)).fetchone()
+            stored = row["pw_hash"] if row else None
+        ok = bool(stored) and isinstance(password, str) and len(password) <= 200 and verify_password(password, stored)
+        if not stored and isinstance(password, str) and len(password) <= 200:
+            verify_password(password, DUMMY_HASH)      # same work for an unknown name, so timing does not reveal which names exist
+        if not ok:
             with self._tx():
-                self.audit("host", "login_failed")
+                self.audit(str(username)[:40] if username else "host", "login_failed")
             return None
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         with self._tx():
             self.db.execute("DELETE FROM host_sessions WHERE expires_at < ?", (time.time(),))
-            self.db.execute("INSERT INTO host_sessions (token_hash, csrf, expires_at) VALUES (?,?,?)", (_hash_token(token), csrf, time.time() + 8 * 3600))
-            self.audit("host", "login_ok")
+            self.db.execute("INSERT INTO host_sessions (token_hash, csrf, expires_at, who) VALUES (?,?,?,?)", (_hash_token(token), csrf, time.time() + 8 * 3600, username))
+            self.audit(username, "login_ok")
         return token, csrf
 
     def host_check(self, token):
         """Returns the CSRF token for a valid host session, otherwise None."""
+        who = self.host_who(token)
+        return who[1] if who else None
+
+    def host_who(self, token):
+        """(username, csrf) for a valid host session, otherwise None."""
         if not token:
             return None
         with self.lock:
-            row = self.db.execute("SELECT csrf, expires_at FROM host_sessions WHERE token_hash=?", (_hash_token(token),)).fetchone()
-        return row["csrf"] if row and row["expires_at"] > time.time() else None
+            row = self.db.execute("SELECT csrf, expires_at, who FROM host_sessions WHERE token_hash=?", (_hash_token(token),)).fetchone()
+        return (row["who"], row["csrf"]) if row and row["expires_at"] > time.time() else None
+
+    def host_accounts(self):
+        with self.lock:
+            rows = self.db.execute("SELECT username, created_at FROM hosts ORDER BY username").fetchall()
+            last = {r["actor"]: r["at"] for r in self.db.execute("SELECT actor, MAX(at) at FROM audit WHERE action='login_ok' GROUP BY actor")}
+        return [{"username": OWNER, "owner": True, "created_at": None, "last_login": last.get(OWNER)}] + \
+               [{"username": r["username"], "owner": False, "created_at": r["created_at"], "last_login": last.get(r["username"])} for r in rows]
+
+    def host_account_save(self, username, password):
+        """Add a host account, or give an existing one a new password. Only the owner may call this."""
+        username = username.strip().lower() if isinstance(username, str) else ""
+        if not HOST_NAME_RE.match(username) or username == OWNER:
+            raise ExamError("A username is 3 to 20 letters, digits, dots, dashes or underscores, and cannot be \"admin\".")
+        if not isinstance(password, str) or not 10 <= len(password) <= 200:
+            raise ExamError("The password must be at least 10 characters long.")
+        with self._tx():
+            exists = self.db.execute("SELECT 1 FROM hosts WHERE username=?", (username,)).fetchone()
+            if not exists and self.db.execute("SELECT COUNT(*) n FROM hosts").fetchone()["n"] >= 30:
+                raise ExamError("There can be at most 30 host accounts.")
+            self.db.execute("INSERT INTO hosts (username, pw_hash, created_at) VALUES (?,?,?) ON CONFLICT(username) DO UPDATE SET pw_hash=excluded.pw_hash", (username, hash_password(password), time.time()))
+            self.db.execute("DELETE FROM host_sessions WHERE who=?", (username,))
+            self.audit("host", "account_password_set" if exists else "account_added", username)
+        return {"ok": True, "created": not exists}
+
+    def host_account_remove(self, username):
+        with self._tx():
+            if not self.db.execute("SELECT 1 FROM hosts WHERE username=?", (username if isinstance(username, str) else "",)).fetchone():
+                raise ExamError("Account not found.", 404)
+            self.db.execute("DELETE FROM hosts WHERE username=?", (username,))
+            self.db.execute("DELETE FROM host_sessions WHERE who=?", (username,))
+            self.audit("host", "account_removed", username)
+
+    def host_own_password(self, username, new):
+        """A host changes their own password. The owner's goes through set_password."""
+        if username == OWNER:
+            return self.set_password(new)
+        if not isinstance(new, str) or not 10 <= len(new) <= 200:
+            raise ExamError("The password must be at least 10 characters long.")
+        with self._tx():
+            self.db.execute("UPDATE hosts SET pw_hash=? WHERE username=?", (hash_password(new), username))
+            self.db.execute("DELETE FROM host_sessions WHERE who=?", (username,))
+            self.audit(username, "password_changed")
+
+    def activity(self, limit=300):
+        """What was done and by whom, newest first: host actions and student sign-in events."""
+        with self.lock:
+            return [{"at": r["at"], "actor": r["actor"], "action": r["action"], "detail": r["detail"]} for r in
+                    self.db.execute("SELECT at, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 1000)),))]
 
     def host_logout(self, token):
         with self._tx():
@@ -553,11 +630,11 @@ class Exam:
             if sess["status"] == "closed":
                 raise ExamError("This session is closed. Start a new session first.", 409)
             started = {r["student_id"] for r in self.db.execute("SELECT student_id FROM attempts WHERE session_id=?", (sess["id"],))}
-            missing = sorted(started - {sid for sid, _ in rows})
+            missing = sorted(started - {r[0] for r in rows})
             if rows and missing:
                 return {"ok": False, "errors": ["These students have already started and must stay on the list: " + ", ".join(missing[:10])], "count": len(rows)}
             self.db.execute("DELETE FROM roster WHERE session_id=?", (sess["id"],))
-            self.db.executemany("INSERT INTO roster (session_id, student_id, name) VALUES (?,?,?)", [(sess["id"], sid, name) for sid, name in rows])
+            self.db.executemany("INSERT INTO roster (session_id, student_id, name, code) VALUES (?,?,?,?)", [(sess["id"], sid, name, code) for sid, name, code in rows])
             self.audit("host", "roster_replaced", "%d students" % len(rows))
         return {"ok": True, "errors": [], "count": len(rows)}
 
@@ -577,8 +654,64 @@ class Exam:
     def roster_list(self):
         """The allowed students of the current session, for the host screen."""
         sess = self.session()
-        return {"students": [{"student_id": r["student_id"], "name": r["name"]} for r in
-                             self.db.execute("SELECT student_id, name FROM roster WHERE session_id=? ORDER BY student_id", (sess["id"],))]}
+        return {"students": [{"student_id": r["student_id"], "name": r["name"], "code": r["code"]} for r in
+                             self.db.execute("SELECT student_id, name, code FROM roster WHERE session_id=? ORDER BY student_id", (sess["id"],))]}
+
+    def roster_codes(self, replace_all):
+        """Give every listed student a personal sign-in code (only those without one, unless replace_all)."""
+        with self._tx():
+            sess = self.session()
+            if sess["status"] == "closed":
+                raise ExamError("This session is closed. Start a new session first.", 409)
+            rows = self.db.execute("SELECT student_id, code FROM roster WHERE session_id=?", (sess["id"],)).fetchall()
+            if not rows:
+                raise ExamError("Add the allowed students first; codes are made for the students on the list.")
+            n = 0
+            for r in rows:
+                if replace_all or not r["code"]:
+                    self.db.execute("UPDATE roster SET code=? WHERE session_id=? AND student_id=?", ("".join(_rng.choice(CODE_ALPHABET) for _ in range(6)), sess["id"], r["student_id"]))
+                    n += 1
+            self.audit("host", "signin_codes_made", "%d students" % n)
+        return {"ok": True, "made": n}
+
+    def set_access_code(self, mode):
+        """mode: 'new' makes a fresh exam code, 'off' removes it. It can be changed while the exam is open."""
+        if mode not in ("new", "off"):
+            raise ExamError("Invalid request.")
+        with self._tx():
+            sess = self.session()
+            if sess["status"] == "closed":
+                raise ExamError("This session is closed. Start a new session first.", 409)
+            code = "" if mode == "off" else "".join(_rng.choice(CODE_ALPHABET) for _ in range(6))
+            self.db.execute("UPDATE sessions SET access_code=? WHERE id=?", (code, sess["id"]))
+            self.audit("host", "exam_code_removed" if mode == "off" else "exam_code_made")
+        return {"ok": True, "access_code": code}
+
+    def _check_codes(self, sess, student_id, exam_code, personal_code):
+        """Raises when this session asks for a code the student did not give correctly. Both checks take constant time."""
+        norm = lambda v: v.strip().upper().replace(" ", "")[:20] if isinstance(v, str) else ""
+        if sess["access_code"] and not hmac.compare_digest(norm(exam_code).encode(), sess["access_code"].encode()):
+            self.audit(student_id, "student_wrong_exam_code")
+            raise ExamError("That exam code is not right. Use the code the invigilator shows.", 403)
+        row = self.db.execute("SELECT code FROM roster WHERE session_id=? AND student_id=?", (sess["id"], student_id)).fetchone()
+        if row and row["code"] and not hmac.compare_digest(norm(personal_code).encode(), row["code"].encode()):
+            self.audit(student_id, "student_wrong_personal_code")
+            raise ExamError("That personal sign-in code is not right. It is on the slip you were given.", 403)
+
+    def student_check(self, student_id, exam_code=None, personal_code=None):
+        """Checks an ID and its codes before the instructions are shown, without starting anything."""
+        if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):
+            raise ExamError("Enter your student ID using digits only.")
+        with self._tx():
+            sess = self.session()
+            if sess["status"] != "open":
+                raise ExamError("The exam is not open yet. Please wait for the host to start it." if sess["status"] == "draft" else "This exam has ended.", 403)
+            roster = self._roster(sess["id"])
+            if roster and student_id not in roster:
+                self.audit(student_id, "student_not_on_roster")
+                raise ExamError("This student ID is not on the list for this exam. Check the number, or ask the invigilator.", 403)
+            self._check_codes(sess, student_id, exam_code, personal_code)
+        return {"ok": True}
 
     def _roster(self, session_id):
         return {r["student_id"]: r["name"] for r in self.db.execute("SELECT student_id, name FROM roster WHERE session_id=?", (session_id,))}
@@ -698,7 +831,7 @@ class Exam:
             self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) "
                             "SELECT ?, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
             self.db.execute("INSERT INTO images (session_id, name, mime, data) SELECT ?, name, mime, data FROM images WHERE session_id=?", (new_id, old["id"]))
-            self.db.execute("INSERT INTO roster (session_id, student_id, name) SELECT ?, student_id, name FROM roster WHERE session_id=?", (new_id, old["id"]))
+            self.db.execute("INSERT INTO roster (session_id, student_id, name, code) SELECT ?, student_id, name, code FROM roster WHERE session_id=?", (new_id, old["id"]))
             self.audit("host", "session_created", name)
 
     # ---------- random draw ----------
@@ -763,6 +896,10 @@ class Exam:
         add("sessions", "paused_at", "REAL NOT NULL DEFAULT 0")                # when the host paused the exam for everyone; 0 = running
         add("sessions", "nav_rule", "TEXT NOT NULL DEFAULT 'free'")
         add("sessions", "fullscreen", "INTEGER NOT NULL DEFAULT 0")
+        add("sessions", "access_code", "TEXT NOT NULL DEFAULT ''")              # the exam code the invigilator shows; '' = not used
+        add("roster", "code", "TEXT NOT NULL DEFAULT ''")                       # a personal sign-in code for one student; '' = none
+        add("host_sessions", "who", "TEXT NOT NULL DEFAULT 'admin'")
+        self.db.execute("CREATE TABLE IF NOT EXISTS hosts (username TEXT PRIMARY KEY, pw_hash TEXT NOT NULL, created_at REAL NOT NULL)")
         for old in ("answers_no_update", "answers_no_delete", "aq_no_update"):     # replaced by the *_frozen_* triggers
             self.db.execute("DROP TRIGGER IF EXISTS %s" % old)
 
@@ -774,9 +911,10 @@ class Exam:
             return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"],
                     "questions": sum(sum(b["counts"]) for b in self._blueprint(sess)), "instructions": sess["instructions"],
                     "practice": self._practice_available(sess), "results": bool(released), "version": VERSION,
-                    "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"])}
+                    "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"]), "exam_code": bool(sess["access_code"]),
+                    "personal_codes": bool(self.db.execute("SELECT 1 FROM roster WHERE session_id=? AND code<>'' LIMIT 1", (sess["id"],)).fetchone())}
 
-    def student_login(self, student_id):
+    def student_login(self, student_id, exam_code=None, personal_code=None):
         if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):
             raise ExamError("Enter your student ID using digits only.")
         token = secrets.token_urlsafe(32)
@@ -788,6 +926,7 @@ class Exam:
             if roster and student_id not in roster:
                 self.audit(student_id, "student_not_on_roster")
                 raise ExamError("This student ID is not on the list for this exam. Check the number, or ask the invigilator.", 403)
+            self._check_codes(sess, student_id, exam_code, personal_code)
             row = self.db.execute("SELECT * FROM attempts WHERE session_id=? AND student_id=?", (sess["id"], student_id)).fetchone()
             if row:
                 row = self._finalize_if_expired(row)
@@ -1274,7 +1413,7 @@ class Exam:
         return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
                             "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "instant_results": bool(sess["instant_results"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
                             "release": sess["release"], "practice_open": bool(sess["practice_open"]), "paused": bool(sess["paused_at"]),
-                            "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"])},
+                            "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"]), "access_code": sess["access_code"]},
                 "roster": self.db.execute("SELECT COUNT(*) n FROM roster WHERE session_id=?", (sess["id"],)).fetchone()["n"],
                 "backup": self.backup_status(), "outcomes": out_avg, "flagged": sum(1 for i in items if i["flags"]),
                 "bank": {"questions": sum(sum(b["available"]) for b in blueprint), "blueprint": blueprint, "practice": practice,

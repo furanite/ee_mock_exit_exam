@@ -976,6 +976,93 @@ class ExamRules(Base):
         self.assertEqual((ses["nav_rule"], ses["fullscreen"]), ("section", True))     # a new session keeps the rules
 
 
+class SignInCodesAndAccounts(Base):
+    def test_exam_code_shown_by_the_invigilator(self):
+        h = self.open_exam()
+        self.assertEqual(Client(self.port).get("/api/info")[1]["exam_code"], False)
+        code = h.post("/api/host/exam-code", {"mode": "new"})[1]["access_code"]
+        self.assertRegex(code, "^[A-Z2-9]{6}$")
+        self.assertEqual(h.get("/api/host/overview")[1]["session"]["access_code"], code)
+        info = Client(self.port).get("/api/info")[1]
+        self.assertEqual(info["exam_code"], True)
+        self.assertNotIn(code, json.dumps(info))             # the code itself never goes to a student's browser
+        c = Client(self.port)
+        for body in ({"student_id": "202100417"}, {"student_id": "202100417", "exam_code": "AAAAAA"}, {"student_id": "202100417", "exam_code": 5}):
+            self.assertEqual(c.post("/api/student/login", body)[0], 403)
+            self.assertEqual(c.post("/api/student/check", body)[0], 403)
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM attempts").fetchone()["n"], 0)
+        self.assertEqual(c.post("/api/student/check", {"student_id": "202100417", "exam_code": " %s " % code.lower()})[0], 200)
+        self.assertEqual(c.post("/api/student/login", {"student_id": "202100417", "exam_code": code})[0], 200)
+        self.assertEqual(Client(self.port).post("/api/host/exam-code", {"mode": "off"})[0], 401)
+        self.assertEqual(h.post("/api/host/exam-code", {"mode": "sideways"})[0], 400)
+        h.post("/api/host/exam-code", {"mode": "off"})
+        self.assertEqual(Client(self.port).post("/api/student/login", {"student_id": "202100418"})[0], 200)
+
+    def test_wrong_codes_are_limited(self):
+        h = self.open_exam()
+        h.post("/api/host/exam-code", {"mode": "new"})
+        c = Client(self.port)
+        statuses = [c.post("/api/student/check", {"student_id": "202100417", "exam_code": "WRONG%d" % i})[0] for i in range(45)]
+        self.assertEqual(statuses[0], 403)
+        self.assertEqual(statuses[-1], 429)
+
+    def test_personal_codes(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=make_bank(2).encode())
+        self.assertEqual(h.post("/api/host/roster-codes", {})[0], 400)       # needs a list first
+        bad = h.post("/api/host/roster", raw=b"student_id,name,code\n202100417,Sara,ab\n")[1]
+        self.assertFalse(bad["ok"])
+        self.assertTrue(h.post("/api/host/roster", raw=b"student_id,name,code\n202100417,Sara,k7m2\n202100418,Omar,\n")[1]["ok"])
+        self.assertEqual(h.post("/api/host/roster-codes", {})[1]["made"], 1)       # only the student without one
+        codes = {r["student_id"]: r["code"] for r in h.get("/api/host/roster")[1]["students"]}
+        self.assertEqual(codes["202100417"], "K7M2")
+        self.assertRegex(codes["202100418"], "^[A-Z2-9]{6}$")
+        h.post("/api/host/open")
+        self.assertEqual(Client(self.port).get("/api/info")[1]["personal_codes"], True)
+        c = Client(self.port)
+        self.assertEqual(c.post("/api/student/login", {"student_id": "202100417"})[0], 403)
+        self.assertEqual(c.post("/api/student/login", {"student_id": "202100417", "personal_code": codes["202100418"]})[0], 403)   # a classmate's code
+        self.assertEqual(c.post("/api/student/login", {"student_id": "202100417", "personal_code": "k7m2"})[0], 200)
+        self.assertEqual(h.post("/api/host/roster-codes", {"replace_all": True})[1]["made"], 2)
+
+    def test_host_accounts_and_activity_log(self):
+        h = self.host()
+        me = h.get("/api/host/me")[1]
+        self.assertEqual((me["username"], me["owner"]), ("admin", True))
+        for name, pw in (("admin", "long enough password"), ("x", "long enough password"), ("Has Space", "long enough password"), ("farah", "short")):
+            self.assertEqual(h.post("/api/host/account", {"username": name, "password": pw})[0], 400, name)
+        self.assertEqual(h.post("/api/host/account", {"username": "Farah.K", "password": "long enough password"})[1], {"ok": True, "created": True})
+        f = Client(self.port)
+        self.assertEqual(f.post("/api/host/login", {"username": "farah.k", "password": "wrong password!"})[0], 401)
+        self.assertEqual(f.post("/api/host/login", {"username": "nobody", "password": "long enough password"})[0], 401)
+        self.assertEqual(f.post("/api/host/login", {"password": "long enough password"})[0], 401)      # not the main account's password
+        status, data, _, _ = f.post("/api/host/login", {"username": "FARAH.K", "password": "long enough password"})
+        self.assertEqual(status, 200)
+        f.csrf = data["csrf"]
+        self.assertEqual(f.get("/api/host/me")[1]["owner"], False)
+        # an ordinary host runs the exam but cannot manage accounts or read the log
+        self.assertEqual(f.post("/api/host/bank", raw=make_bank(2).encode())[0], 200)
+        self.assertEqual(f.post("/api/host/account", {"username": "another", "password": "long enough password"})[0], 403)
+        self.assertEqual(f.post("/api/host/account-remove", {"username": "farah.k"})[0], 403)
+        acc = f.get("/api/host/accounts")[1]
+        self.assertEqual((acc["accounts"], acc["activity"]), ([], []))
+        # the log names the account that acted
+        log = h.get("/api/host/accounts")[1]
+        self.assertEqual([a["username"] for a in log["accounts"]], ["admin", "farah.k"])
+        self.assertTrue(any(e["actor"] == "farah.k" and e["action"] == "bank_replaced" for e in log["activity"]), log["activity"][:6])
+        self.assertTrue(any(e["actor"] == "admin" and e["action"] == "account_added" for e in log["activity"]))
+        # farah changes her own password; the owner's is untouched
+        self.assertEqual(f.post("/api/host/password", {"current": "long enough password", "new": "another long password"})[0], 200)
+        self.assertEqual(Client(self.port).post("/api/host/login", {"username": "farah.k", "password": "another long password"})[0], 200)
+        self.assertEqual(Client(self.port).post("/api/host/login", {"password": PASSWORD})[0], 200)
+        # removing the account signs it out at once
+        g = Client(self.port)
+        g.csrf = g.post("/api/host/login", {"username": "farah.k", "password": "another long password"})[1]["csrf"]
+        self.assertEqual(h.post("/api/host/account-remove", {"username": "farah.k"})[0], 200)
+        self.assertEqual(g.get("/api/host/overview")[0], 401)
+        self.assertEqual(h.post("/api/host/account-remove", {"username": "farah.k"})[0], 404)
+
+
 class ResultsAndPractice(Base):
     def sit(self, sid, right):
         """Take the 18-question exam from rich_bank, answering the first `right` questions correctly."""

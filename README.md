@@ -27,6 +27,8 @@ For the department
 - Question bank builder in the host screen, or upload a CSV, or a ZIP with one CSV and its pictures. Pictures are optional.
 - For every section the host sets how many 1, 2 and 4 point questions to use. When the bank has more, the questions are picked at random per section and point level. By default every student gets the same picked set; the host can switch on a different order per student, and shuffled A to D options.
 - Allowed students (optional): type, paste or upload the list of student IDs. Only those IDs can then sign in to the exam, practice and results, and their names appear in the reports. The list can be changed while the exam is open, for example to add a late student.
+- Sign-in codes (optional): an exam code that the invigilator shows to the room, and personal codes for the students on the list, printed as slips. Wrong codes are counted and limited.
+- Host accounts: the main account `admin` (its password is set on the Pi) can add an account for each invigilator. The activity log shows who opened, paused, closed or exported a session.
 - Question extractor at `/host/extractor/` (also linked from the Question bank screen): turns Word and PDF question papers into a bank file in the browser, with every question shown for checking. It is served to a signed-in host only, works without internet, and no paper leaves the computer. Its source and instructions are in `tools/question-extractor` on the `main` branch.
 - "View as student" preview in which nothing is recorded.
 - Live dashboard: average, median, spread, pass rate, score distribution, section and learning-outcome averages, accuracy by question weight, hardest questions, and each student's attempt with strongest and weakest areas.

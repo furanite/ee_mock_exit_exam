@@ -80,6 +80,11 @@ function loginStatus(){
     : i.status === 'open' ? `<span class="chip ok">${ic('check')} ${esc(i.session)} is open</span>`
     : i.status === 'draft' ? `<span class="chip pts">${ic('clock')} Waiting for the host to open the exam</span>`
     : `<span class="chip neutral">${ic('lock')} This exam has ended</span>`;
+  // the codes this session asks for; the boxes appear or disappear if the host changes the setting while the page is open
+  const cf = $('#codeFields'), want = (i && i.exam_code ? 'e' : '') + (i && i.personal_codes ? 'p' : '');
+  if(cf && cf.dataset.want !== want){ cf.dataset.want = want;
+    cf.innerHTML = (i && i.exam_code ? `<label for="ecode">Exam code <span class="muted small">shown by the invigilator</span><input id="ecode" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="6 characters"></label>` : '')
+      + (i && i.personal_codes ? `<label for="pcode">Your personal sign-in code <span class="muted small">on your slip; leave empty if you were not given one</span><input id="pcode" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12"></label>` : ''); }
   const l = $('#otherLinks'); if(l) l.innerHTML = (i && i.practice ? `<a class="linkbtn" href="/practice">${ic('bolt')} Practice questions</a>` : '') + (i && i.results ? `<a class="linkbtn" href="/results">${ic('chart')} See my results</a>` : '');
 }
 // what the students are told about moving between questions; it follows the rule the host chose for this session
@@ -100,6 +105,7 @@ function renderLogin(){
     <h1>Sign in to start</h1>
     <div id="examStatus"></div>
     <label for="sid">Student ID<input id="sid" inputmode="numeric" autocomplete="off" placeholder="e.g. 202100417" maxlength="12"></label>
+    <div id="codeFields"></div>
     <p class="formerr" id="loginErr" role="alert" hidden></p>
     <ul class="rules">
       ${navRuleLines(state.info)}
@@ -119,6 +125,12 @@ function renderLogin(){
     const fail = m => { err.textContent = m; err.hidden = false; shake($('#loginForm')); $('#sid').focus(); };
     if(!/^\d{5,12}$/.test(v)) return fail('Enter your student ID using digits only.');
     if(!state.info || state.info.status !== 'open') return fail(!state.info ? 'Cannot reach the exam server.' : state.info.status === 'draft' ? 'The exam is not open yet. Please wait for the host to start it.' : 'This exam has ended.');
+    const codes = {exam_code: $('#ecode') ? $('#ecode').value : undefined, personal_code: $('#pcode') ? $('#pcode').value : undefined};
+    if($('#ecode') && !codes.exam_code.trim()){ err.textContent = 'Enter the exam code the invigilator shows.'; err.hidden = false; shake($('#loginForm')); return $('#ecode').focus(); }
+    busy = true;
+    try{ await api('POST','/api/student/check',{student_id:v, ...codes}); }
+    catch(x){ busy = false; err.textContent = x.message; err.hidden = false; shake($('#loginForm')); return; }
+    busy = false; state.codes = codes;
     clearInterval(infoPoll); renderInstructions(v);
   });
 }
@@ -143,7 +155,7 @@ function renderInstructions(sid, preview){
     if(preview){ state.left = preview.duration_seconds; return applyStudent(previewState(), false); }
     busy = true;
     if(i.fullscreen) enterFullscreen();
-    try{ applyStudent(await api('POST','/api/student/login',{student_id:sid}), false); }
+    try{ applyStudent(await api('POST','/api/student/login',{student_id:sid, ...(state.codes||{})}), false); state.codes = null; }
     catch(x){ const er = $('#startErr'); er.textContent = x.message; er.hidden = false; shake($('#startForm')); }
     busy = false;
   });
@@ -541,7 +553,8 @@ function renderHostLogin(){
   app.innerHTML=`<section class="view login"><form class="card" id="hostForm" novalidate>
     <div class="badge-ic">${ic('shield')}</div>
     <h1>Host sign-in</h1>
-    <label for="hp">Host password<input id="hp" type="password" autocomplete="current-password"></label>
+    <label for="hu">Username <span class="muted small">leave empty for the main account</span><input id="hu" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="admin"></label>
+    <label for="hp">Password<input id="hp" type="password" autocomplete="current-password"></label>
     <p class="formerr" id="hostErr" role="alert" hidden></p>
     <button class="btn" type="submit">Open dashboard ${ic('arrow','arrow')}</button>
     <span class="muted small">Five wrong passwords lock host sign-in for 15 minutes.</span>
@@ -551,9 +564,9 @@ function renderHostLogin(){
   $('#hostForm').addEventListener('submit',async e=>{
     e.preventDefault(); if(busy) return;
     const err=$('#hostErr'), fail=m=>{err.textContent=m;err.hidden=false;shake($('#hostForm'));$('#hp').select();};
-    if(!$('#hp').value) return fail('Enter the host password.');
+    if(!$('#hp').value) return fail('Enter the password.');
     busy=true;
-    try{ const r=await api('POST','/api/host/login',{password:$('#hp').value}); state.csrf=r.csrf; await loadDash(true); }
+    try{ const r=await api('POST','/api/host/login',{password:$('#hp').value, username:$('#hu').value.trim()||undefined}); state.csrf=r.csrf; await loadDash(true); }
     catch(x){ fail(x.message); }
     busy=false;
   });
@@ -595,7 +608,9 @@ function renderDash(animate){
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     ${st==='open'?`<button class="btn ghost" id="liveBtn">${ic('users')} Live monitoring</button>`:''}
     ${main}
+    <button class="btn ghost" id="accBtn">${ic('shield')} Accounts and log</button>
     <button class="btn ghost" id="outBtn" aria-label="Sign out">${ic('x')} Sign out</button></div>
+  ${ses.access_code&&st!=='closed'?`<button class="card examcode" id="codeBig" title="Show large for the room"><span class="slabel">Exam code for students</span><strong>${esc(ses.access_code)}</strong><span class="muted small">Students type this with their ID. Click to show it large.</span></button>`:''}
   <div class="toolrow"><span class="slabel">Results</span>
     <button class="btn ghost" id="dlBtn" ${s.students?'':'disabled'}>${ic('download')} Download all results (ZIP)</button>
     <button class="btn ghost" id="xlsBtn" ${s.students?'':'disabled'}>${ic('chart')} Excel report with charts</button>
@@ -631,6 +646,7 @@ function renderDash(animate){
       <td class="right">${!done&&st==='open'?`<button class="linkbtn" data-extra="${x.id}" data-sid="${esc(x.student_id)}">${ic('clock')} Extra time</button> <button class="linkbtn" data-resume="${x.id}" data-sid="${esc(x.student_id)}">${x.resume_ok?`${ic('check')} Sign-in allowed`:`${ic('id')} Allow sign-in again`}</button> `:''}<button class="linkbtn" data-att="${x.id}">${ic('eye')} View attempt ${ic('arrow')}</button></td></tr>`;}).join(''):`<tr><td colspan="8" class="muted empty">No students have signed in yet.</td></tr>`}</tbody></table></div>
   </section>`;
   $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview; $('#settingsBtn').onclick=openSettings; $('#dlBtn').onclick=()=>exportAll(); $('#xlsBtn').onclick=()=>exportAll(null,true);
+  $('#accBtn').onclick=openAccounts; const cb=$('#codeBig'); if(cb) cb.onclick=()=>showExamCode(ses.access_code);
   $('#rosterBtn').onclick=openRoster; $('#qualityBtn').onclick=openQuality; $('#historyBtn').onclick=openHistory; $('#printBtn').onclick=()=>printDoc(sessionReport(state.ov));
   const bb=$('#backupBtn'); if(bb) bb.onclick=async()=>{ bb.disabled=true; try{ const r=await api('POST','/api/host/backup',{}); toast(`${ic(r.ok?'check':'x')} ${esc(r.message)}`); await loadDash(false); }catch(x){ hostError(x); } };
   $('#outBtn').onclick=async()=>{ try{ await api('POST','/api/host/logout',{}); }catch(_){} state.csrf=null; renderHostLogin(); };
@@ -732,6 +748,36 @@ function confirmBox(title,text,ok,field){
     $('#mNo',w).onclick=()=>done(null); $('.scrim',w).onclick=()=>done(null);
     w.addEventListener('keydown',e=>{if(e.key==='Escape')done(null);});
     $('form',w).addEventListener('submit',e=>{e.preventDefault(); if(field){const v=$('#mField',w).value.trim(); if(!v) return; done({[field.name||field]:v});} else done({});});
+  });
+}
+
+/* ---------- host: exam code shown large, accounts, activity log ---------- */
+function showExamCode(code){
+  const w=document.createElement('div'); w.id='modalWrap';
+  w.innerHTML=`<div class="scrim"></div><div class="modal card codeshow" role="dialog" aria-modal="true" aria-label="Exam code"><span class="slabel">Exam code</span><strong>${esc(code)}</strong><p class="muted">Type this code with your student ID to sign in.</p><button class="btn ghost" id="mNo">Close</button></div>`;
+  document.body.appendChild(w); const done=()=>w.remove(); $('#mNo',w).onclick=done; $('.scrim',w).onclick=done; w.addEventListener('keydown',e=>{if(e.key==='Escape')done();}); $('#mNo',w).focus();
+}
+const ACTIONS={login_ok:'Signed in',login_failed:'Wrong password',password_changed:'Changed password',account_added:'Added account',account_removed:'Removed account',account_password_set:'Set a new password for',bank_replaced:'Uploaded the question bank',exam_opened:'Opened the exam',exam_closed:'Closed the exam',exam_paused:'Paused the exam',exam_resumed:'Resumed the exam',exported:'Downloaded all results',excel_exported:'Downloaded the Excel report',roster_replaced:'Saved the allowed students',session_created:'Started a new session',extra_time:'Gave extra time',resume_allowed:'Allowed sign-in again',exam_code_made:'Made an exam code',exam_code_removed:'Removed the exam code',signin_codes_made:'Made personal codes',student_started:'Started the exam',student_submitted:'Submitted',student_resumed:'Signed in again',student_not_on_roster:'Refused: not on the list',student_second_login_refused:'Refused: already signed in',student_wrong_exam_code:'Wrong exam code',student_wrong_personal_code:'Wrong personal code'};
+async function openAccounts(){
+  let d; try{ d=await api('GET','/api/host/accounts'); }catch(x){ return hostError(x); }
+  const when=t=>t?new Date(t*1000).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}):'never';
+  drawer('Accounts and log', dhead('','Accounts and log',`You are signed in as <strong>${esc(d.username)}</strong>${d.owner?', the main account':''}.`)+(d.owner?`
+    <div><h3 class="h3">Host accounts</h3><p class="muted helptext">Give each invigilator their own account, so the log shows who did what. Only the main account can add or remove accounts.</p>
+      <div class="tablewrap flat"><table class="small"><thead><tr><th>Username</th><th>Last sign-in</th><th></th></tr></thead><tbody>${d.accounts.map(a=>`<tr><td><b>${esc(a.username)}</b>${a.owner?' <span class="chip neutral">main account</span>':''}</td><td>${when(a.last_login)}</td><td class="right">${a.owner?'':`<button class="linkbtn" data-pw="${esc(a.username)}">New password</button> <button class="linkbtn" data-rm="${esc(a.username)}">${ic('trash')} Remove</button>`}</td></tr>`).join('')}</tbody></table></div>
+      <div class="fields"><label class="field">New username<input id="acName" maxlength="20" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. dr.ahmed"></label><label class="field">Password (at least 10 characters)<input id="acPw" type="password" autocomplete="new-password" maxlength="200"></label></div>
+      <div class="btnrow"><button class="btn" id="acAdd">${ic('plus')} Add account</button></div><p class="formerr" id="acErr" role="alert" hidden></p></div>
+    <div><h3 class="h3">Activity log</h3><p class="muted helptext">The latest ${d.activity.length} entries, newest first. Entries cannot be edited.</p>
+      <div class="tablewrap flat logwrap"><table class="small"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>${d.activity.map(e=>`<tr><td class="nowrap">${when(e.at)}</td><td><b>${esc(e.actor)}</b></td><td>${esc(ACTIONS[e.action]||e.action.replace(/_/g,' '))}${e.detail?` <span class="muted">${esc(e.detail)}</span>`:''}</td></tr>`).join('')}</tbody></table></div></div>`
+    :`<p class="muted">Accounts and the activity log are managed by the main account (admin). You can change your own password under Exam settings.</p>`),'wide');
+  if(!d.owner) return;
+  const err=m=>{ const e=$('#acErr'); e.textContent=m; e.hidden=false; };
+  const save=async(username,password)=>{ try{ const r=await api('POST','/api/host/account',{username,password}); toast(`${ic('check')} ${r.created?'Account added':'Password changed'}: ${esc(username.toLowerCase())}.`); openAccounts(); }catch(x){ if(x.status===401) return hostError(x); err(x.message); } };
+  $('#acAdd').onclick=()=>save($('#acName').value.trim(),$('#acPw').value);
+  $('#drawerWrap').addEventListener('click',async e=>{
+    const pw=e.target.closest('[data-pw]'), rm=e.target.closest('[data-rm]');
+    if(pw){ const r=await confirmBox('New password for '+pw.dataset.pw,'They are signed out and must use the new password.','Set password',{name:'password',label:'New password (at least 10 characters)',type:'password'}); if(r) save(pw.dataset.pw,r.password); }
+    if(rm){ if(await confirmBox('Remove '+rm.dataset.rm+'?','They are signed out at once. Their entries stay in the log.','Remove account')===null) return;
+      try{ await api('POST','/api/host/account-remove',{username:rm.dataset.rm}); toast(`${ic('check')} Account removed.`); openAccounts(); }catch(x){ hostError(x); } }
   });
 }
 
@@ -855,10 +901,10 @@ function openEditor(q, secs){
 
 /* ---------- host: student list ---------- */
 // "12345, Name" lines (comma, tab or space after the ID; the name is optional) become the student_id,name file the server checks
-function rosterCsv(text){
-  return 'student_id,name\n'+text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).map(l=>{
+function rosterCsv(text, codes){
+  return 'student_id,name,code\n'+text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).map(l=>{
     const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/)||[l,'?',''], name=(m[2]||'').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
-    return m[1]+',"'+name.replace(/"/g,'""')+'"'; }).join('\n')+'\n';
+    return m[1]+',"'+name.replace(/"/g,'""')+'",'+((codes&&codes[m[1]])||''); }).join('\n')+'\n';
 }
 async function openRoster(){
   const n=state.ov.roster, closed=state.ov.session.status==='closed';
@@ -869,11 +915,16 @@ async function openRoster(){
     <div><h3 class="h3">Type or paste the IDs</h3><p class="muted helptext">One student per line: the ID, then optionally a comma and the name. You can copy a column straight from Excel. Add a late student during the exam by adding a line and saving again.</p>
       <textarea id="rosterText" class="rostertext" rows="9" spellcheck="false" placeholder="202100417, Sara Ahmed&#10;202100418, Omar Khalid&#10;202100419">${esc(cur.map(r=>r.student_id+(r.name?', '+r.name:'')).join('\n'))}</textarea>
       <div class="btnrow"><button class="btn" id="rosterSave">${ic('check')} Save the list</button><span class="muted helptext" id="rosterCount"></span></div></div>
-    <details class="pctbox"><summary>${ic('upload')} Upload a file instead</summary><p class="muted helptext">A CSV file with two columns. It replaces the current list.</p>
+    <details class="pctbox"><summary>${ic('upload')} Upload a file instead</summary><p class="muted helptext">A CSV file with two columns. It replaces the current list. A third column, <code>code</code>, sets your own personal sign-in codes.</p>
       <pre class="code">student_id,name\n202100417,Sara Ahmed\n202100418,Omar Khalid</pre>
       <label class="drop"><input type="file" id="rosterFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong></span></label></details>
     <div id="rosterOut" aria-live="polite"></div>
-    ${n?`<button class="btn ghost" id="rosterOff">${ic('trash')} Remove the list (any ID can sign in)</button>`:''}`}`);
+    ${n?`<button class="btn ghost" id="rosterOff">${ic('trash')} Remove the list (any ID can sign in)</button>`:''}
+    <div class="codebox2"><h3 class="h3">${ic('shield')} Sign-in codes</h3><p class="muted helptext">A student ID is easy to guess. A code stops one student signing in as another. Both kinds are optional and can be used together.</p>
+      <div class="coderow"><div><strong>Exam code</strong><span class="muted helptext">One code for the whole room. The invigilator shows it on the board when the exam starts.</span></div>
+        ${state.ov.session.access_code?`<span class="bigcode">${esc(state.ov.session.access_code)}</span><button class="btn ghost" id="ecShow">${ic('eye')} Show large</button><button class="btn ghost" id="ecNew">New code</button><button class="btn ghost" id="ecOff">Turn off</button>`:`<button class="btn" id="ecNew">${ic('plus')} Turn on</button>`}</div>
+      <div class="coderow"><div><strong>Personal codes</strong><span class="muted helptext">A different code for each student on the list, printed on a slip. ${cur.filter(r=>r.code).length} of ${cur.length} students have one.</span></div>
+        ${!cur.length?'<span class="muted helptext">Save a list first.</span>':cur.some(r=>r.code)?`<button class="btn ghost" id="pcPrint">${ic('print')} Print slips</button>${cur.some(r=>!r.code)?`<button class="btn ghost" id="pcMake">Codes for the rest</button>`:''}<button class="btn ghost" id="pcAll">New codes</button><button class="btn ghost" id="pcNone">Remove</button>`:`<button class="btn" id="pcMake">${ic('plus')} Make codes</button>`}</div></div>`}`);
   if(closed) return;
   const send=async(body,typed)=>{ const out=$('#rosterOut');
     try{ const r=await api('POST','/api/host/roster',undefined,body);
@@ -882,7 +933,17 @@ async function openRoster(){
     }catch(x){ if(x.status===401) return hostError(x); out.innerHTML=`<span class="chip bad">${ic('x')} ${esc(x.message)}</span>`; } };
   const ta=$('#rosterText'), cnt=()=>{ const k=ta.value.split(/\n/).filter(l=>l.trim()).length; $('#rosterCount').textContent=k?`${k} ${k===1?'line':'lines'}`:'Empty: saving removes the list'; };
   ta.oninput=cnt; cnt();
-  $('#rosterSave').onclick=()=>send(rosterCsv(ta.value),true);
+  const codes={}; cur.forEach(r=>{ if(r.code) codes[r.student_id]=r.code; });
+  $('#rosterSave').onclick=()=>send(rosterCsv(ta.value,codes),true);       // students keep the personal code they already have
+  const code=async(path,body,msg)=>{ try{ const r=await api('POST',path,body); await loadDash(false); await openRoster(); toast(`${ic('check')} ${msg(r)}`); }catch(x){ if(x.status===401) return hostError(x); toast(esc(x.message)); } };
+  const on=(id,fn)=>{ const b=$(id); if(b) b.onclick=fn; };
+  on('#ecNew',()=>code('/api/host/exam-code',{mode:'new'},r=>`Exam code is now ${r.access_code}. Students need it to sign in.`));
+  on('#ecOff',()=>code('/api/host/exam-code',{mode:'off'},()=>'Exam code removed.'));
+  on('#ecShow',()=>showExamCode(state.ov.session.access_code));
+  on('#pcMake',()=>code('/api/host/roster-codes',{},r=>`${r.made} personal ${r.made===1?'code':'codes'} made.`));
+  on('#pcAll',async()=>{ if(await confirmBox('Make new codes for everyone?','Every student on the list gets a new personal code. Slips you already printed stop working.','Make new codes')!==null) code('/api/host/roster-codes',{replace_all:true},r=>`${r.made} new personal codes made.`); });
+  on('#pcNone',async()=>{ if(await confirmBox('Remove all personal codes?','Students will sign in without a personal code.','Remove codes')!==null) send(rosterCsv(ta.value,{}),true); });
+  on('#pcPrint',()=>printDoc(`<h1>Personal sign-in codes</h1><p>${esc(state.ov.session.name)}. Cut along the lines and give each student their own slip.</p><div class="slips">${cur.filter(r=>r.code).map(r=>`<div class="slip"><span>${esc(r.name||'Student')}</span><b>${esc(r.student_id)}</b><span>Personal sign-in code</span><strong>${esc(r.code)}</strong></div>`).join('')}</div>`));
   $('#rosterFile').onchange=e=>{ if(e.target.files[0]) send(e.target.files[0]); };
   const off=$('#rosterOff'); if(off) off.onclick=()=>send('student_id,name\n');
 }
