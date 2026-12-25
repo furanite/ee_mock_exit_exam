@@ -613,7 +613,7 @@ let ALLOWED_TEXT='';
 function checkAllowed(text){
   const list=new Map(), errs=[];
   text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).forEach((l,k)=>{
-    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/), id=m[1], name=(m[2]||'').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
+    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/)||[l,'',''], id=m[1], name=(m[2]||'').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
     if(!/^\d{5,12}$/.test(id)) errs.push(`Line ${k+1}: the student ID must be 5 to 12 digits.`);
     else if(list.has(id)) errs.push(`Line ${k+1}: student ID ${id} appears twice.`);
     else if(name.length>80) errs.push(`Line ${k+1}: the name is too long.`);
