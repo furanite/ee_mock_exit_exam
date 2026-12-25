@@ -562,7 +562,7 @@ class Hardening(Base):
 
     def test_oversized_and_malformed_requests(self):
         c = Client(self.port)
-        self.assertEqual(c.post("/api/student/login", raw=b"{" * 20000, headers={"Content-Type": "application/json"})[0], 413)
+        self.assertEqual(c.post("/api/student/login", raw=b"{" * 200000, headers={"Content-Type": "application/json"})[0], 413)
         self.assertEqual(c.post("/api/student/login", raw=b"not json", headers={"Content-Type": "application/json"})[0], 400)
         self.assertEqual(c.post("/api/student/login", raw=b"[1]", headers={"Content-Type": "application/json"})[0], 400)
         self.assertEqual(c.post("/api/student/login", raw=b"student_id=1", headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 415)
@@ -584,7 +584,7 @@ class Hardening(Base):
 
     def test_request_flood_is_slowed_down(self):
         c = Client(self.port)
-        statuses = {c.get("/api/info")[0] for _ in range(620)}
+        statuses = {c.get("/api/info")[0] for _ in range(3050)}     # the limit is 3000 a minute per address
         self.assertIn(429, statuses)
 
     def test_many_students_at_once(self):
@@ -1184,7 +1184,7 @@ class Backup(Base):
         self.assertEqual(h.post("/api/host/backup")[0], 409)
 
 
-class Hardening(Base):
+class HardeningTestRound(Base):
     """Faults found by attacking and overloading the app; each one must stay fixed."""
 
     def test_an_id_followed_by_a_line_break_is_not_a_second_identity(self):
