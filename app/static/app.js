@@ -857,7 +857,7 @@ function openEditor(q, secs){
 // "12345, Name" lines (comma, tab or space after the ID; the name is optional) become the student_id,name file the server checks
 function rosterCsv(text){
   return 'student_id,name\n'+text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).map(l=>{
-    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/), name=(m[2]||'').replace(/^"|"$/g,'').trim();
+    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/)||[l,'?',''], name=(m[2]||'').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
     return m[1]+',"'+name.replace(/"/g,'""')+'"'; }).join('\n')+'\n';
 }
 async function openRoster(){
