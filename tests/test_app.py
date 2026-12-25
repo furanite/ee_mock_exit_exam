@@ -838,7 +838,7 @@ class AllowedListAndExtractor(Base):
         self.assertEqual(h.get("/api/host/roster")[1], {"students": []})
         h.post("/api/host/roster", raw=b"student_id,name\n202100418,\n202100417,\"Ahmed, Sara\"\n")
         self.assertEqual(h.get("/api/host/roster")[1]["students"],
-                         [{"student_id": "202100417", "name": "Ahmed, Sara"}, {"student_id": "202100418", "name": ""}])
+                         [{"student_id": "202100417", "name": "Ahmed, Sara", "code": ""}, {"student_id": "202100418", "name": "", "code": ""}])
         self.assertEqual(c.get("/api/host/roster")[0], 401)
 
     def test_extractor_is_for_the_signed_in_host_only(self):
