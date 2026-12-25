@@ -33,4 +33,4 @@ Circuits,2,"Question text",Option A,Option B,Option C,Option D,B
 
 `points` must be 1, 2 or 4 and `correct` must be A, B, C or D.
 
-Made by Moinuddeen.
+Author: Moinuddeen.

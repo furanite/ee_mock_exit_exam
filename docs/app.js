@@ -1,5 +1,6 @@
 'use strict';
 /* ---------- themes ---------- */
+const VERSION = '1.5.0'; // shown in the header; describe each change in CHANGELOG.md
 const THEMES = [
   {id:'A', name:'Campus Classic', meta:'strip', calc:'dock', opts:'list'},
   {id:'B', name:'Night Console',  meta:'strip', calc:'dock', opts:'grid', side:'rail', banner:'light'},
@@ -726,7 +727,7 @@ function initBank(){ // built-in bank = the seven starter questions plus the sam
   BANK=QUESTIONS.concat(extra.qs.map(q=>({...q,s:SECTIONS.indexOf(extra.secs[q.s])})).filter(q=>q.s>=0));
   BP=defaultBP(true); EQ=BANK;
 }
-function start(d){ initBank(); if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
+function start(d){ const ve=document.getElementById('ver'); if(ve) ve.textContent='Demo version '+VERSION; initBank(); if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
 if(hot&&hot.ready) hot.ready(start); else start({});

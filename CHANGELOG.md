@@ -1,0 +1,17 @@
+# Changes to the GitHub demo
+
+The version number is shown under the author's name.
+
+## 1.5.0 (25 December 2026)
+- The header says "Author" instead of "Made by", and shows the version number.
+- Allowed students: the host can limit sign-in to a list of student IDs.
+- The question extractor (Word and PDF papers to a question bank) is linked from the Question bank screen.
+
+## 1.4.0 (24 December 2026)
+- Students can move back and forward between questions, see answered and unanswered counts, and see their result right after submitting.
+- Pictures in questions, uploaded as a ZIP with the CSV file.
+- Question by question metrics on the host dashboard.
+- Password screen in front of the demo.
+
+## 1.0.0 (21 December 2026)
+- First demo: nine looks, student exam, host dashboard, question bank upload, "View as student".

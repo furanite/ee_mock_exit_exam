@@ -520,3 +520,5 @@ body[data-theme=B] .bad-note,body[data-theme=I] .bad-note{color:#FF9B93}
 .extlink:hover{border-color:var(--accent,#F26B1F)}
 .extlink>span{flex:1}
 .extlink svg{flex:none;width:20px;height:20px}
+
+.hdr .made .ver{display:block;font-size:11px;opacity:.75;font-variant-numeric:tabular-nums}
