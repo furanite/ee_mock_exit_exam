@@ -107,8 +107,8 @@ function renderLogin(){
 
 function fmt(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return [h,m,x].map(n=>String(n).padStart(2,'0')).join(':');}
 function startTimer(){
-  clearInterval(tick);
-  tick=setInterval(()=>{ if(state.left>0) state.left--; paintTimer(); if(state.left===0){clearInterval(tick);finish();} },1000);
+  clearInterval(tick); const endAt=Date.now()+state.left*1000;   // from the clock: browsers slow down timers in background tabs
+  tick=setInterval(()=>{ state.left=Math.max(0,Math.round((endAt-Date.now())/1000)); paintTimer(); if(state.left===0){clearInterval(tick);finish();} },1000);
 }
 function paintTimer(){ $$('[data-b=time]').forEach(e=>e.textContent=fmt(state.left)); $$('.timer').forEach(e=>e.classList.toggle('low',state.left<300)); }
 
@@ -229,7 +229,7 @@ function markAttempt(){
   const total=EQ.reduce((a,q)=>a+q.p,0), got=qs.reduce((a,q)=>a+(q.ok?q.p:0),0);
   const secPct=ES.map((_,s)=>{const m=qs.filter(q=>q.s===s),t=m.reduce((a,q)=>a+q.p,0);return t?Math.round(m.reduce((a,q)=>a+(q.ok?q.p:0),0)/t*100):null;});
   const names=ES.filter((_,s)=>secPct[s]!==null), pcts=secPct.filter(v=>v!==null);
-  return {id:state.sid,real:true,done:true,score:total?Math.round(got/total*100):0,got,total,time:Math.max(1,Math.round((EXAM_SECONDS-state.left)/60)),
+  return {id:state.sid,real:true,done:true,score:total?Math.round(got/total*1000)/10:0,got,total,time:Math.max(1,Math.round((EXAM_SECONDS-state.left)/60)),
     correct:qs.filter(q=>q.ok).length,blank:qs.filter(q=>q.blank).length,
     secNames:names,secPct:pcts,sec:SECTIONS.map(n=>{const k=names.indexOf(n);return k<0?null:pcts[k];}),qs,qmeta:qs.map(q=>({s:names.indexOf(ES[q.s]),p:q.p}))};
 }
@@ -273,9 +273,10 @@ app.addEventListener('change',e=>{ if(e.target.name==='ans') selectOpt(+e.target
 addEventListener('keydown',e=>{
   if(state.view!=='student'||state.screen!=='exam'||e.ctrlKey||e.metaKey||e.altKey) return;
   if(e.target.closest('#calc')||e.target.tagName==='INPUT'&&e.target.type!=='radio') return;
+  if($('#modalWrap')) return;      // a letter typed while "Submit your exam?" is open must not change an answer
   const i='abcd'.indexOf(e.key.toLowerCase());
   if(i>=0&&e.key.length===1){selectOpt(i);e.preventDefault();}
-  else if($('#drawerWrap')||$('#modalWrap')) return;
+  else if($('#drawerWrap')) return;
   else if(e.key==='Enter'&&!e.target.closest('button')){next();e.preventDefault();}
   else if(e.key==='ArrowRight'&&state.qi<EQ.length-1){next();e.preventDefault();}
   else if(e.key==='ArrowLeft'){prev();e.preventDefault();}
@@ -289,8 +290,11 @@ function calcEval(src,deg,ans){
   const peek=()=>s[i], eat=c=>{if(s[i]===c){i++;return true}return false};
   const isD=c=>c>='0'&&c<='9'||c==='.';
   const toRad=x=>deg?x*Math.PI/180:x;
-  const F={sin:x=>Math.sin(toRad(x)),cos:x=>Math.cos(toRad(x)),tan:x=>Math.tan(toRad(x)),log:Math.log10,ln:Math.log,sqrt:Math.sqrt};
-  function expr(){let v=term();for(;;){if(eat('+'))v+=term();else if(eat('-'))v-=term();else return v;}}
+  // Math.sin(Math.PI) is 1.2e-16, not 0: tidy such leftovers so sin 180° is 0 and tan 90° is an error, as on a real calculator
+  const tidy=(v,x)=>Math.abs(v)<1e-14&&Math.abs(x)>1?0:v, S=x=>tidy(Math.sin(toRad(x)),x), K=x=>tidy(Math.cos(toRad(x)),x);
+  const add=(a,b)=>{const v=a+b;return Math.abs(v)<1e-15*Math.max(Math.abs(a),Math.abs(b))?0:v;};   // 0.1+0.2-0.3 is 0
+  const F={sin:S,cos:K,tan:x=>K(x)===0?NaN:S(x)===0?0:Math.tan(toRad(x)),log:Math.log10,ln:Math.log,sqrt:Math.sqrt};
+  function expr(){let v=term();for(;;){if(eat('+'))v=add(v,term());else if(eat('-'))v=add(v,-term());else return v;}}
   function term(){let v=unary();for(;;){if(eat('*'))v*=unary();else if(eat('/'))v/=unary();else if(i<s.length&&(peek()==='('||/[a-zA-Z]/.test(peek())||isD(peek())))v*=unary();else return v;}}
   function unary(){if(eat('-'))return -unary();if(eat('+'))return unary();return power();}
   function power(){let b=postfix();if(eat('^'))return Math.pow(b,unary());return b;}
@@ -531,6 +535,7 @@ const yes=v=>['yes','y','true','1','practice'].includes(String(v||'').trim().toL
 function checkBank(text,pics){
   const rows=parseCSV(text), errs=[], qs=[], secs=[]; let practice=0;
   if(!rows.length) return {errs:['The file is empty.'],qs,secs};
+  if(text.includes('\uFFFD')) return {errs:['Save the file as CSV UTF-8 and upload it again. Some characters, such as Ω, could not be read.'],qs,secs};
   const head=rows[0].map(h=>h.trim().toLowerCase()); while(head.length&&!head[head.length-1]) head.pop();
   const extra=head.slice(8);
   if(head.slice(0,8).join(',')!==CSV_HEAD||extra.some(c=>!CSV_OPTIONAL.includes(c))||new Set(extra).size!==extra.length)
