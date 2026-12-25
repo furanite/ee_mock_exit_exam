@@ -25,7 +25,8 @@ For students
 For the department
 - Question bank builder in the host screen, or upload a CSV, or a ZIP with one CSV and its pictures. Pictures are optional.
 - For every section the host sets how many 1, 2 and 4 point questions to use. When the bank has more, the questions are picked at random per section and point level. By default every student gets the same picked set; the host can switch on a different order per student, and shuffled A to D options.
-- Optional student list (roster): only listed IDs can sign in, and names appear in the reports.
+- Allowed students (optional): type, paste or upload the list of student IDs. Only those IDs can then sign in to the exam, practice and results, and their names appear in the reports. The list can be changed while the exam is open, for example to add a late student.
+- Question extractor at `/host/extractor/` (also linked from the Question bank screen): turns Word and PDF question papers into a bank file in the browser, with every question shown for checking. It is served to a signed-in host only, works without internet, and no paper leaves the computer. Its source and instructions are in `tools/question-extractor` on the `main` branch.
 - "View as student" preview in which nothing is recorded.
 - Live dashboard: average, median, spread, pass rate, score distribution, section and learning-outcome averages, accuracy by question weight, hardest questions, and each student's attempt with strongest and weakest areas.
 - Live monitoring while the exam is open: a strip on the dashboard and a full screen with one tile per student showing the current question, answers so far, time on the question and score so far, with separate colours for away from the window, stuck on a question and disconnected, and a feed of alerts. It is read-only.
@@ -36,7 +37,7 @@ For the department
 - Every answer is marked automatically the moment it is saved. Once an attempt is submitted it is read-only: no screen or request can change it, and the database refuses edits to it.
 - Nine looks to choose from, checked on PC screens from 1366x768 to 2560x1440 and with Windows scaling at 125% and 150%. Fonts, icons and logos are all served by the Pi, so no internet is needed.
 
-The server uses the Python standard library only. Two libraries are bundled in the repository so nothing has to be installed: KaTeX (formulas, MIT licence) in `app/static/vendor` and XlsxWriter (Excel report, BSD licence) in `app/vendor`.
+The server uses the Python standard library only. The question extractor in `app/extractor` is a built copy of `tools/question-extractor` (pdf.js and tesseract.js with English data, Apache-2.0; JSZip, ExcelJS and KaTeX, MIT); to update it, copy the files from `docs/question-extractor` on `main`. Two libraries are bundled in the repository so nothing has to be installed: KaTeX (formulas, MIT licence) in `app/static/vendor` and XlsxWriter (Excel report, BSD licence) in `app/vendor`.
 
 ## Try it on any computer
 

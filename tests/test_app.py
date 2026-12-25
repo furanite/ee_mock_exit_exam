@@ -830,6 +830,41 @@ class RosterAndInvigilation(Base):
         self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM events").fetchone()["n"], 400)
 
 
+class AllowedListAndExtractor(Base):
+    def test_host_can_read_back_the_allowed_list(self):
+        h, c = self.host(), Client(self.port)
+        self.assertEqual(h.get("/api/host/roster")[1], {"students": []})
+        h.post("/api/host/roster", raw=b"student_id,name\n202100418,\n202100417,\"Ahmed, Sara\"\n")
+        self.assertEqual(h.get("/api/host/roster")[1]["students"],
+                         [{"student_id": "202100417", "name": "Ahmed, Sara"}, {"student_id": "202100418", "name": ""}])
+        self.assertEqual(c.get("/api/host/roster")[0], 401)
+
+    def test_extractor_is_for_the_signed_in_host_only(self):
+        c = Client(self.port)
+        for path in ("/host/extractor", "/host/extractor/", "/host/extractor/app.js", "/host/extractor/ocr/eng.dat"):
+            status, _, body, headers = c.get(path)
+            self.assertEqual((status, headers.get("Location"), body), (302, "/host", b""), path)
+        h = self.host()
+        self.assertEqual(h.get("/host/extractor")[3].get("Location"), "/host/extractor/")
+        status, _, body, headers = h.get("/host/extractor/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<div id=\"app\">", body)
+        csp = headers["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("connect-src 'self' blob: data:", csp)   # the page can talk to this server only
+        self.assertIn("frame-ancestors 'none'", csp)
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        for path, ctype in (("/host/extractor/app.js", "application/javascript"), ("/host/extractor/katex.css", "text/css"),
+                            ("/host/extractor/ocr/worker.js", "application/javascript"), ("/host/extractor/ocr/eng.dat", "application/octet-stream")):
+            status, _, body, headers = h.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertTrue(headers["Content-Type"].startswith(ctype) and len(body) > 1000, path)
+        for path in ("/host/extractor/../server.py", "/host/extractor/%2e%2e/exam_core.py", "/host/extractor/nothing.js", "/host/extractorx"):
+            self.assertEqual(h.get(path)[0], 404, path)
+        # the exam pages keep their stricter rule
+        self.assertNotIn("wasm-unsafe-eval", h.get("/host")[3]["Content-Security-Policy"])
+
+
 class ResultsAndPractice(Base):
     def sit(self, sid, right):
         """Take the 18-question exam from rich_bank, answering the first `right` questions correctly."""

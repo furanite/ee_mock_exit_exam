@@ -644,3 +644,5 @@ body.live-open{overflow:hidden}
   .pfoot{margin-top:14px;font-size:10px;color:#555}
 }
 .panel>.tiers,.drawer>.tiers{flex:0 0 auto}
+
+.rostertext{width:100%;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);padding:10px 12px;font:500 14px/1.6 var(--mono,ui-monospace,Consolas,monospace);resize:vertical;min-height:140px}

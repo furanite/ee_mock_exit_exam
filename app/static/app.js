@@ -518,7 +518,7 @@ function renderDash(animate){
   <div class="dash-top"><h1>${esc(ses.name)}</h1>${status}
     <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral cnt">${bank.questions}</span></button>
-    <button class="btn ghost" id="rosterBtn">${ic('users')} Student list <span class="chip neutral cnt">${ov.roster||'off'}</span></button>
+    <button class="btn ghost" id="rosterBtn">${ic('users')} Allowed students <span class="chip neutral cnt">${ov.roster||'off'}</span></button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     ${st==='open'?`<button class="btn ghost" id="liveBtn">${ic('users')} Live monitoring</button>`:''}
@@ -693,7 +693,8 @@ async function openBank(){
   const nPrac=qs.filter(q=>q.practice).length, nPic=qs.filter(q=>q.image).length;
   const wrap=drawer('Question bank', dhead('','Question bank',draft?'Write questions here one at a time, or upload a file. The bank locks when the exam is opened.':'This session has been opened, so the bank is locked. Start a new session to change it.')+`
     <div class="tiers"><div>Exam questions<b>${qs.length-nPrac}</b>in ${new Set(qs.filter(q=>!q.practice).map(q=>q.section)).size} sections</div><div>Practice questions<b>${nPrac}</b>never used in the exam</div><div>With a picture<b>${nPic}</b>pictures are optional</div></div>
-    <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a></div>
+    <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a>${draft?`<a class="btn ghost plainlink" href="/host/extractor/" target="_blank" rel="noopener">${ic('bolt')} Make a bank from Word or PDF papers</a>`:''}</div>
+    ${draft?`<p class="muted helptext">The question extractor opens in a new tab. It reads Word and PDF question papers on this computer, lets you check each question, and downloads an "Exam app file" (ZIP) that you upload here.</p>`:''}
     ${draft?`<details class="pctbox" ${qs.length?'':'open'}><summary>${ic('upload')} Upload a file instead</summary>
       <p class="muted helptext">A CSV file with one question per row. Points must be 1, 2 or 4, and correct is A, B, C or D. Optional extra columns: <code>image</code>, <code>outcome</code>, <code>explanation</code>, <code>practice</code> (yes for practice questions). If any question has a picture, put the CSV and the pictures in one ZIP file. A valid file replaces the whole bank; if any row is wrong, nothing changes.</p>
       <pre class="code" id="tpl"></pre><a class="linkbtn" href="/sample-questions.csv" download>${ic('download')} Download a sample file</a>
@@ -778,22 +779,35 @@ function openEditor(q, secs){
 }
 
 /* ---------- host: student list ---------- */
-function openRoster(){
+// "12345, Name" lines (comma, tab or space after the ID; the name is optional) become the student_id,name file the server checks
+function rosterCsv(text){
+  return 'student_id,name\n'+text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).map(l=>{
+    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/), name=(m[2]||'').replace(/^"|"$/g,'').trim();
+    return m[1]+',"'+name.replace(/"/g,'""')+'"'; }).join('\n')+'\n';
+}
+async function openRoster(){
   const n=state.ov.roster, closed=state.ov.session.status==='closed';
-  drawer('Student list', dhead('','Student list','Optional. With a list, only the students on it can sign in, and their names appear in the results.')+`
-    <div class="tiers"><div>On the list<b>${n||'—'}</b>${n?'students':'no list: any ID can sign in'}</div></div>
+  let cur=[]; try{ cur=(await api('GET','/api/host/roster')).students; }catch(x){ return hostError(x); }
+  drawer('Allowed students', dhead('','Allowed students','Optional. With a list, only the student IDs on it can sign in to the exam, practice and results, and their names appear in the reports.')+`
+    <div class="tiers"><div>Allowed<b>${n||'—'}</b>${n?'student IDs':'no list: any ID can sign in'}</div></div>
     ${closed?`<span class="chip neutral">${ic('lock')} This session is closed. Start a new session to change the list.</span>`:`
-    <div><h3 class="h3">Upload the list</h3><p class="muted helptext">A CSV file with two columns. It replaces the current list. You can add late students during the exam by uploading the full list again.</p>
+    <div><h3 class="h3">Type or paste the IDs</h3><p class="muted helptext">One student per line: the ID, then optionally a comma and the name. You can copy a column straight from Excel. Add a late student during the exam by adding a line and saving again.</p>
+      <textarea id="rosterText" class="rostertext" rows="9" spellcheck="false" placeholder="202100417, Sara Ahmed&#10;202100418, Omar Khalid&#10;202100419">${esc(cur.map(r=>r.student_id+(r.name?', '+r.name:'')).join('\n'))}</textarea>
+      <div class="btnrow"><button class="btn" id="rosterSave">${ic('check')} Save the list</button><span class="muted helptext" id="rosterCount"></span></div></div>
+    <details class="pctbox"><summary>${ic('upload')} Upload a file instead</summary><p class="muted helptext">A CSV file with two columns. It replaces the current list.</p>
       <pre class="code">student_id,name\n202100417,Sara Ahmed\n202100418,Omar Khalid</pre>
-      <label class="drop"><input type="file" id="rosterFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong></span></label></div>
+      <label class="drop"><input type="file" id="rosterFile" accept=".csv,text/csv">${ic('upload')}<span><strong>Choose a CSV file</strong></span></label></details>
     <div id="rosterOut" aria-live="polite"></div>
     ${n?`<button class="btn ghost" id="rosterOff">${ic('trash')} Remove the list (any ID can sign in)</button>`:''}`}`);
   if(closed) return;
-  const send=async body=>{ const out=$('#rosterOut');
+  const send=async(body,typed)=>{ const out=$('#rosterOut');
     try{ const r=await api('POST','/api/host/roster',undefined,body);
-      if(r.ok){ await loadDash(false); openRoster(); toast(`${ic('check')} ${r.count?`Student list saved: ${r.count} students.`:'Student list removed.'}`); }
-      else out.innerHTML=`<div class="bankres"><span class="chip bad">${ic('x')} The file needs fixing. Nothing was changed.</span><ul class="errs">${r.errors.slice(0,12).map(e=>`<li>${esc(e)}</li>`).join('')}</ul></div>`;
+      if(r.ok){ await loadDash(false); await openRoster(); toast(`${ic('check')} ${r.count?`Allowed students saved: ${r.count}. Only these IDs can sign in.`:'List removed. Any ID can sign in.'}`); }
+      else out.innerHTML=`<div class="bankres"><span class="chip bad">${ic('x')} The list needs fixing. Nothing was changed.</span><ul class="errs">${r.errors.slice(0,12).map(e=>`<li>${esc(typed?e.replace(/^Row (\d+):/,(m,k)=>'Line '+(k-1)+':'):e)}</li>`).join('')}</ul></div>`;
     }catch(x){ if(x.status===401) return hostError(x); out.innerHTML=`<span class="chip bad">${ic('x')} ${esc(x.message)}</span>`; } };
+  const ta=$('#rosterText'), cnt=()=>{ const k=ta.value.split(/\n/).filter(l=>l.trim()).length; $('#rosterCount').textContent=k?`${k} ${k===1?'line':'lines'}`:'Empty: saving removes the list'; };
+  ta.oninput=cnt; cnt();
+  $('#rosterSave').onclick=()=>send(rosterCsv(ta.value),true);
   $('#rosterFile').onchange=e=>{ if(e.target.files[0]) send(e.target.files[0]); };
   const off=$('#rosterOff'); if(off) off.onclick=()=>send('student_id,name\n');
 }

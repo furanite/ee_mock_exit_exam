@@ -569,6 +569,12 @@ class Exam:
                 self.db.execute("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", (sess["id"], FORMULA_IMAGE, mime, data))
             self.audit("host", "formula_image", "set" if data else "removed")
 
+    def roster_list(self):
+        """The allowed students of the current session, for the host screen."""
+        sess = self.session()
+        return {"students": [{"student_id": r["student_id"], "name": r["name"]} for r in
+                             self.db.execute("SELECT student_id, name FROM roster WHERE session_id=? ORDER BY student_id", (sess["id"],))]}
+
     def _roster(self, session_id):
         return {r["student_id"]: r["name"] for r in self.db.execute("SELECT student_id, name FROM roster WHERE session_id=?", (session_id,))}
 

@@ -48,7 +48,8 @@ Give the Pi a fixed address on the lab network (a DHCP reservation on the router
 
 1. Sign in at `/host`.
 2. **Question bank**: write questions in the built-in editor, or upload a CSV, or a ZIP with one CSV and its pictures. A sample is offered for download in that panel.
-3. **Student list** (optional): upload a CSV with `student_id,name`. Only listed students can then sign in.
+3. **Allowed students** (optional): type or paste the student IDs, one per line (a name after a comma is optional), or upload a CSV with `student_id,name`. Only those IDs can then sign in.
+   To make the question bank from Word or PDF papers, open **Question bank** and choose **Make a bank from Word or PDF papers**.
 4. **Exam settings**: session name, time allowed, pass mark, look, instructions, formula sheet, and how many 1, 2 and 4 point questions each section has. If the bank has more questions than that, they are picked at random when the exam opens. Every student gets the same picked set unless you turn that off; a separate switch gives each student a different order.
 5. **View as student** to check it. Nothing is recorded in this mode.
 6. **Open the exam**. From here the bank and settings are locked.

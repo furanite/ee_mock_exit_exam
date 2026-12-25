@@ -63,6 +63,29 @@ class RateLimiter:
             self.events.pop(key, None)
 
 
+EXTRACTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extractor")
+# The question extractor (Word and PDF papers to a question bank) runs entirely in the host's browser. It needs
+# WebAssembly and a background worker, which the exam pages are not allowed, so it gets its own rule. That rule
+# still lets the page talk to this server only, so a question paper cannot be sent anywhere.
+EXTRACTOR_CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                 "img-src blob: data:; font-src data:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; "
+                 "frame-ancestors 'none'; form-action 'none'")
+EXTRACTOR_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".dat": "application/octet-stream"}
+
+
+def load_extractor():
+    """The extractor's files, read once at start-up. They are served to a signed-in host only."""
+    files = {}
+    for root, _, names in os.walk(EXTRACTOR_DIR):
+        for name in names:
+            ctype = EXTRACTOR_TYPES.get(os.path.splitext(name)[1])
+            if ctype:
+                full = os.path.join(root, name)
+                with open(full, "rb") as fh:
+                    files["/" + os.path.relpath(full, EXTRACTOR_DIR).replace(os.sep, "/")] = (ctype, fh.read())
+    return files
+
+
 def load_static():
     """Read every static file once at start-up. Requests can only reach files in this table."""
     files = {}
@@ -84,6 +107,7 @@ class App:
     def __init__(self, data_dir, backup_dir=None):
         self.exam = Exam(data_dir, backup_dir)
         self.static = load_static()
+        self.extractor = load_extractor()
         self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
         self.host_fail_all = RateLimiter(30, 15 * 60)    # and 30 in total, whatever the address
         self.student_login_ip = RateLimiter(30, 60)
@@ -104,10 +128,10 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.client_address[0], fmt % args))
 
     # ---------- plumbing ----------
-    def _send(self, status, body=b"", ctype="application/json; charset=utf-8", extra=None, cache="no-store"):
+    def _send(self, status, body=b"", ctype="application/json; charset=utf-8", extra=None, cache="no-store", csp=None):
         self.send_response(status)
         for k, v in SECURITY_HEADERS.items():
-            self.send_header(k, v)
+            self.send_header(k, csp if csp and k == "Content-Security-Policy" else v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
@@ -219,7 +243,21 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             app.slots.release()
 
+    def _extractor(self, path):
+        """The question extractor, for a signed-in host only. Nothing here reads or changes exam data."""
+        if not self._host_csrf():
+            return self._send(302, b"", "text/plain; charset=utf-8", extra=[("Location", "/host")])
+        if path == "/host/extractor":
+            return self._send(302, b"", "text/plain; charset=utf-8", extra=[("Location", "/host/extractor/")])
+        rel = path[len("/host/extractor"):]
+        entry = self.app.extractor.get("/index.html" if rel == "/" else rel)
+        if not entry:
+            return self._send(404, b"Not found", "text/plain; charset=utf-8")
+        self._send(200, entry[1], entry[0], cache="no-cache" if entry[0].startswith("text/html") else "private, max-age=86400", csp=EXTRACTOR_CSP)
+
     def _static(self, path):
+        if path == "/host/extractor" or path.startswith("/host/extractor/"):
+            return self._extractor(path)
         if path in ("/", "/host", "/results", "/practice"):
             path = "/index.html"
         entry = self.app.static.get(path)
@@ -373,6 +411,10 @@ class Handler(BaseHTTPRequestHandler):
     def _get_host_bank_download(self):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
+
+    def _get_host_roster(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.roster_list())
 
     def _post_host_roster(self):
         self._require_host(True)
