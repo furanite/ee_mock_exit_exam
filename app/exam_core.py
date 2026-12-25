@@ -20,6 +20,7 @@ import zipfile
 POINT_LEVELS = (1, 2, 4)
 THEMES = ("A", "B", "C", "E", "F", "G", "H", "I", "J")
 CSV_HEADER = ["section", "points", "question", "option_a", "option_b", "option_c", "option_d", "correct"]
+VERSION = "1.5.0"   # shown on every screen; describe each change in CHANGELOG.md
 CSV_OPTIONAL = ["image", "outcome", "explanation", "practice"]
 RELEASE_LEVELS = ("none", "summary", "review")
 EVENT_TYPES = ("left_window", "returned", "fullscreen_exit", "copy", "paste")
@@ -756,7 +757,7 @@ class Exam:
             released = self.db.execute("SELECT 1 FROM sessions WHERE release<>'none' LIMIT 1").fetchone()
             return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"],
                     "questions": sum(sum(b["counts"]) for b in self._blueprint(sess)), "instructions": sess["instructions"],
-                    "practice": self._practice_available(sess), "results": bool(released)}
+                    "practice": self._practice_available(sess), "results": bool(released), "version": VERSION}
 
     def student_login(self, student_id):
         if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):

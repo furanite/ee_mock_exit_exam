@@ -1,0 +1,23 @@
+# Changes to the Raspberry Pi exam app
+
+The version number is shown under the author's name on every screen.
+
+## 1.5.0 (25 December 2026)
+- The header says "Author" instead of "Made by", and shows the version number.
+- Question extractor for the host at `/host/extractor/`: Word and PDF papers to a question bank, without internet.
+- Allowed students: the host can type or paste the list of student IDs, not only upload it.
+
+## 1.4.0 (24 December 2026)
+- Students can move back and forward between questions and change answers until they submit.
+- The screen shows how many questions are answered and how many are left.
+- Students see their score, pass or not, and section scores right after submitting (the host can turn this off).
+- Live monitoring of each student on the host screen.
+- One written description of the question bank file, `BANK_FORMAT.md`, shared by every version.
+
+## 1.3.0 (21 December 2026)
+- Seventeen department and student features: pictures and formulas in questions, allowed-student list, learning-outcome tags, question quality report, option shuffle, invigilation aids, session comparison, printable reports, USB backup, formula sheet, instructions and time warnings, text size, personal result report, practice mode with explanations, section drills, progress history and pacing feedback.
+- Excel workbook with charts in the export.
+- Layout checked on PC screens from 1366x768 to 2560x1440.
+
+## 1.0.0 (21 December 2026)
+- First version: sections with set numbers of 1, 2 and 4 point questions, random draw, sign-in by student ID, timer, calculator, host dashboard, read-only attempts, export to a folder and a ZIP, nine looks.

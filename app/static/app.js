@@ -25,6 +25,7 @@ const state = {theme:'', csrf:null, calcOpen:innerWidth>=1200, // on a narrow sc
    preview:null, cur:null, left:0, ov:null, ovKey:''};
 let tick = null, poll = null;
 
+const paintVersion = v => { const e = document.getElementById('ver'); if(e && v) e.textContent = 'Version ' + v; };
 async function api(method, path, body, raw){
   const h = {'X-Requested-With':'exam'};
   if(state.csrf) h['X-CSRF-Token'] = state.csrf;
@@ -69,7 +70,7 @@ const store = { get(k){ try{ return localStorage.getItem(k); }catch(_){ return n
 /* ---------- student: sign-in ---------- */
 let infoPoll = null;
 async function studentBoot(){
-  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); state.info = info; }catch(_){ applyTheme('A'); state.info = null; }
+  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); paintVersion(info.version); state.info = info; }catch(_){ applyTheme('A'); state.info = null; }
   try{ return applyStudent(await api('GET','/api/student/state'), false); }catch(_){}
   renderLogin();
 }
@@ -460,7 +461,7 @@ function hostError(x){
   else toast(esc(x.message));
 }
 async function hostBoot(){
-  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); }catch(_){ applyTheme('A'); }
+  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); paintVersion(info.version); }catch(_){ applyTheme('A'); }
   try{ const me = await api('GET','/api/host/me'); if(me.signed_in){ state.csrf = me.csrf; return loadDash(true); } }catch(_){}
   renderHostLogin();
 }

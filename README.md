@@ -81,4 +81,4 @@ Circuits,2,"What is $V$ when $I = 2$ A and $R = 5\,\Omega$?",5 V,10 V,2.5 V,7 V,
 
 The first eight columns are required. `points` must be 1, 2 or 4 and `correct` must be A, B, C or D. The last four are optional: `image` is the file name of a picture inside the same ZIP, `outcome` is a learning-outcome tag used in the reports, `explanation` is shown in practice mode and in the answer review, and `practice` set to `yes` keeps the question for practice only. The host screen can also download the current bank as a ZIP in this format.
 
-Made by Moinuddeen.
+Author: Moinuddeen.
