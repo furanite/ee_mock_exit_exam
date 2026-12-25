@@ -24,6 +24,8 @@ VERSION = "1.5.0"   # shown on every screen; describe each change in CHANGELOG.m
 CSV_OPTIONAL = ["image", "outcome", "explanation", "practice"]
 RELEASE_LEVELS = ("none", "summary", "review")
 EVENT_TYPES = ("left_window", "returned", "fullscreen_exit", "copy", "paste")
+NAV_RULES = ("free", "section", "forward")   # move anywhere / free inside a section, sections one-way / never go back
+PAUSED_MESSAGE = "The exam is paused by the invigilator. Your answers are saved and the timer is stopped."
 STUCK_AFTER = 240           # seconds on one question before live monitoring marks a student as stuck
 DISCONNECTED_AFTER = 20     # seconds without a check-in from the exam page before a student shows as disconnected
 IMAGE_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif", b"GIF89a": "image/gif"}
@@ -608,7 +610,7 @@ class Exam:
                 if not isinstance(data["instant_results"], bool):
                     raise ExamError("Invalid settings.")
                 self.db.execute("UPDATE sessions SET instant_results=? WHERE id=?", (int(data["instant_results"]), sess["id"]))
-            locked = [k for k in ("name", "duration_min", "pass_mark", "blueprint", "shuffle", "same_set", "shuffle_order", "instructions", "formula_text") if k in data]
+            locked = [k for k in ("name", "duration_min", "pass_mark", "blueprint", "shuffle", "same_set", "shuffle_order", "instructions", "formula_text", "nav_rule", "fullscreen") if k in data]
             if locked:
                 self._require_draft(sess, "Exam settings")
             if "name" in data:
@@ -622,7 +624,11 @@ class Exam:
                     if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
                         raise ExamError("%s must be a whole number from %d to %d." % (label, low, high))
                     self.db.execute("UPDATE sessions SET %s=? WHERE id=?" % key, (value, sess["id"]))
-            for key in ("shuffle", "same_set", "shuffle_order"):
+            if "nav_rule" in data:
+                if data["nav_rule"] not in NAV_RULES:
+                    raise ExamError("Unknown navigation rule.")
+                self.db.execute("UPDATE sessions SET nav_rule=? WHERE id=?", (data["nav_rule"], sess["id"]))
+            for key in ("shuffle", "same_set", "shuffle_order", "fullscreen"):
                 if key in data:
                     if not isinstance(data[key], bool):
                         raise ExamError("Invalid settings.")
@@ -666,6 +672,8 @@ class Exam:
             sess = self.session()
             if sess["status"] != "open":
                 raise ExamError("The exam is not open.", 409)
+            if sess["paused_at"]:
+                self._resume(sess)
             now = time.time()
             for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
                 self._submit(row, min(now, row["deadline"]))
@@ -682,7 +690,7 @@ class Exam:
                 raise ExamError("Close the current exam before starting a new session.", 409)
             new_id = self._new_session_row(name, old["duration_min"], old["pass_mark"], old["theme"], json.loads(old["blueprint"]),
                                            old["shuffle"], old["instructions"], old["formula_text"], old["practice_open"], old["same_set"], old["shuffle_order"])
-            self.db.execute("UPDATE sessions SET instant_results=? WHERE id=?", (old["instant_results"], new_id))
+            self.db.execute("UPDATE sessions SET instant_results=?, nav_rule=?, fullscreen=? WHERE id=?", (old["instant_results"], old["nav_rule"], old["fullscreen"], new_id))
             self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice) "
                             "SELECT ?, section, points, text, a, b, c, d, correct, image, outcome, explanation, practice FROM questions WHERE session_id=? ORDER BY id", (new_id, old["id"]))
             self.db.execute("INSERT INTO images (session_id, name, mime, data) SELECT ?, name, mime, data FROM images WHERE session_id=?", (new_id, old["id"]))
@@ -731,7 +739,7 @@ class Exam:
                 raise ExamError("Upload questions and choose how many to use first.")
             rows = {r["id"]: r for r in self.db.execute("SELECT * FROM questions WHERE session_id=?", (sess["id"],))}
             sections = [b["section"] for b in self._blueprint(sess) if sum(b["counts"])]
-            return {"duration_seconds": sess["duration_min"] * 60, "sections": sections,
+            return {"duration_seconds": sess["duration_min"] * 60, "sections": sections, "nav_rule": sess["nav_rule"],
                     "instructions": sess["instructions"], "formulas": self._formulas(sess),
                     "questions": [{"section": rows[i]["section"], "points": rows[i]["points"], "text": rows[i]["text"], "image": self._image_id(sess["id"], rows[i]["image"]),
                                    "options": [rows[i]["a"], rows[i]["b"], rows[i]["c"], rows[i]["d"]]} for i in ids]}
@@ -747,6 +755,10 @@ class Exam:
                 self.db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, ddl))
         add("sessions", "instant_results", "INTEGER NOT NULL DEFAULT 1")
         add("attempt_questions", "seconds", "REAL NOT NULL DEFAULT 0")
+        add("attempt_questions", "marked", "INTEGER NOT NULL DEFAULT 0")       # the student's own "come back to this" mark
+        add("sessions", "paused_at", "REAL NOT NULL DEFAULT 0")                # when the host paused the exam for everyone; 0 = running
+        add("sessions", "nav_rule", "TEXT NOT NULL DEFAULT 'free'")
+        add("sessions", "fullscreen", "INTEGER NOT NULL DEFAULT 0")
         for old in ("answers_no_update", "answers_no_delete", "aq_no_update"):     # replaced by the *_frozen_* triggers
             self.db.execute("DROP TRIGGER IF EXISTS %s" % old)
 
@@ -757,7 +769,8 @@ class Exam:
             released = self.db.execute("SELECT 1 FROM sessions WHERE release<>'none' LIMIT 1").fetchone()
             return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"],
                     "questions": sum(sum(b["counts"]) for b in self._blueprint(sess)), "instructions": sess["instructions"],
-                    "practice": self._practice_available(sess), "results": bool(released), "version": VERSION}
+                    "practice": self._practice_available(sess), "results": bool(released), "version": VERSION,
+                    "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"])}
 
     def student_login(self, student_id):
         if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id):
@@ -839,8 +852,44 @@ class Exam:
             if self.db.execute("SELECT COUNT(*) n FROM events WHERE attempt_id=?", (row["id"],)).fetchone()["n"] < 400:
                 self.db.execute("INSERT INTO events (attempt_id, at, type) VALUES (?,?,?)", (row["id"], time.time(), kind))
 
+    def _now(self, session_id):
+        """The exam clock: the real time, or the moment of the pause while the host has paused the exam."""
+        paused = self.db.execute("SELECT paused_at FROM sessions WHERE id=?", (session_id,)).fetchone()["paused_at"]
+        return paused or time.time()
+
+    def pause_exam(self):
+        """Stop every student's timer, for example during a power or network fault. Answers stay saved."""
+        with self._tx():
+            sess = self.session()
+            if sess["status"] != "open":
+                raise ExamError("The exam is not open.", 409)
+            if sess["paused_at"]:
+                raise ExamError("The exam is already paused.", 409)
+            now = time.time()
+            for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
+                self._finalize_if_expired(row)          # anyone whose time ran out before the pause is finished first
+            self.db.execute("UPDATE sessions SET paused_at=? WHERE id=?", (now, sess["id"]))
+            self.audit("host", "exam_paused", sess["name"])
+
+    def _resume(self, sess):
+        gap = max(0.0, time.time() - sess["paused_at"])
+        # everyone still writing gets back exactly the time the pause took, and the pause does not count as time on a question
+        # (the start time moves too, so "time used" and the exam's length leave the pause out)
+        self.db.execute("UPDATE attempts SET deadline=deadline+?, q_started_at=q_started_at+?, started_at=started_at+? WHERE session_id=? AND status='active'", (gap, gap, gap, sess["id"]))
+        self.db.execute("UPDATE sessions SET paused_at=0 WHERE id=?", (sess["id"],))
+        return gap
+
+    def resume_exam(self):
+        with self._tx():
+            sess = self.session()
+            if sess["status"] != "open" or not sess["paused_at"]:
+                raise ExamError("The exam is not paused.", 409)
+            gap = self._resume(sess)
+            self.audit("host", "exam_resumed", "%s, paused for %d seconds" % (sess["name"], gap))
+            return {"ok": True, "paused_seconds": int(gap)}
+
     def _finalize_if_expired(self, row):
-        if row["status"] == "active" and time.time() >= row["deadline"]:
+        if row["status"] == "active" and self._now(row["session_id"]) >= row["deadline"]:
             row = self._submit(row, row["deadline"])
         return row
 
@@ -883,15 +932,14 @@ class Exam:
                                  "levels": d["levels"]}
             return out
         q = self.db.execute("SELECT q.*, aq.perm FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], row["pos"])).fetchone()
-        sections, sec_of = [], []
-        for r in self.db.execute("SELECT q.section FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.pos", (row["id"],)):
-            if r["section"] not in sections:
-                sections.append(r["section"])
-            sec_of.append(sections.index(r["section"]))
+        sections, sec_of = self._sections_of(row["id"])
+        marked = [bool(r["marked"]) for r in self.db.execute("SELECT marked FROM attempt_questions WHERE attempt_id=? ORDER BY pos", (row["id"],))]
         chosen = {r["pos"]: r["choice"] for r in self.db.execute("SELECT pos, choice FROM answers WHERE attempt_id=?", (row["id"],))}
         mine = chosen.get(row["pos"])
         # the correct answer is never part of what a student's browser receives
-        return dict(base, status="active", n=row["pos"] + 1, seconds_left=max(0, int(row["deadline"] - time.time())), sections=sections,
+        return dict(base, status="active", n=row["pos"] + 1, seconds_left=max(0, int(row["deadline"] - self._now(row["session_id"]))), sections=sections,
+                    paused=bool(sess["paused_at"]), nav_rule=sess["nav_rule"], reachable=self._reachable(sess["nav_rule"], row["pos"], sec_of),
+                    marked=marked, fullscreen=bool(sess["fullscreen"]),
                     duration_seconds=int(row["deadline"] - row["started_at"]), formulas=self._formulas(sess), image=self._image_id(row["session_id"], q["image"]),
                     section=q["section"], points=q["points"], text=q["text"], options=[[q["a"], q["b"], q["c"], q["d"]][int(k)] for k in q["perm"]],
                     chosen=None if mine is None else q["perm"].index(str(mine)),      # which option on this student's screen is theirs
@@ -904,9 +952,33 @@ class Exam:
             return self._student_state(row)
 
     def _active(self, token):
+        """The signed-in student's attempt, for a request that changes it. Nothing can be changed while the exam is paused."""
         row = self._attempt_by_token(token)
         self._seen(row)
+        if row["status"] == "active" and self.db.execute("SELECT paused_at FROM sessions WHERE id=?", (row["session_id"],)).fetchone()["paused_at"]:
+            raise ExamError(PAUSED_MESSAGE, 409)
         return row
+
+    def _reachable(self, nav_rule, pos, sec_of):
+        """Which questions the student may open from question `pos` under the session's navigation rule."""
+        total = len(sec_of)
+        if nav_rule == "forward":
+            return [i == pos or i == pos + 1 for i in range(total)]
+        if nav_rule == "section":
+            nxt = next((i for i in range(pos + 1, total) if sec_of[i] != sec_of[pos]), None)   # first question of the next section
+            return [sec_of[i] == sec_of[pos] or i == nxt for i in range(total)]
+        return [True] * total
+
+    def _sections_of(self, attempt_id):
+        sections, sec_of = [], []
+        for r in self.db.execute("SELECT q.section FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? ORDER BY aq.pos", (attempt_id,)):
+            if r["section"] not in sections:
+                sections.append(r["section"])
+            sec_of.append(sections.index(r["section"]))
+        return sections, sec_of
+
+    def _nav_rule(self, session_id):
+        return self.db.execute("SELECT nav_rule FROM sessions WHERE id=?", (session_id,)).fetchone()["nav_rule"]
 
     def _seen(self, row, away=None):
         if row["status"] == "active":
@@ -920,7 +992,8 @@ class Exam:
         with self.lock:
             row = self._attempt_by_token(token)
             self._seen(row, bool(away))
-            return {"ok": True, "status": row["status"], "seconds_left": max(0, int(row["deadline"] - time.time()))}
+            paused = bool(self.db.execute("SELECT paused_at FROM sessions WHERE id=?", (row["session_id"],)).fetchone()["paused_at"])
+            return {"ok": True, "status": row["status"], "seconds_left": max(0, int(row["deadline"] - self._now(row["session_id"]))), "paused": paused}
 
     @staticmethod
     def _question_number(n, total):
@@ -938,6 +1011,11 @@ class Exam:
                 return self._student_state(row)
             total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
             pos = self._question_number(n, total)
+            rule = self._nav_rule(row["session_id"])
+            if rule != "free":
+                sec_of = self._sections_of(row["id"])[1]
+                if (rule == "forward" and pos != row["pos"]) or (rule == "section" and sec_of[pos] != sec_of[row["pos"]]):
+                    raise ExamError("You can no longer change the answer to that question.", 409)
             if choice is None:
                 self.db.execute("DELETE FROM answers WHERE attempt_id=? AND pos=?", (row["id"], pos))
                 return self._student_state(row)
@@ -958,6 +1036,8 @@ class Exam:
                 return self._student_state(row)
             total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
             pos = self._question_number(n, total)
+            if pos != row["pos"] and not self._reachable(self._nav_rule(row["session_id"]), row["pos"], self._sections_of(row["id"])[1])[pos]:
+                raise ExamError("You cannot go back to that question in this exam.", 409)
             if pos != row["pos"]:
                 now = time.time()
                 self._leave_question(row, now)
@@ -965,10 +1045,21 @@ class Exam:
                 row = self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone()
             return self._student_state(row)
 
+    def student_mark(self, token, n, marked):
+        """The student's own reminder to come back to a question. It has no effect on marking."""
+        if not isinstance(marked, bool):
+            raise ExamError("Invalid request.")
+        with self._tx():
+            row = self._active(token)
+            if row["status"] == "active":
+                total = self.db.execute("SELECT COUNT(*) n FROM attempt_questions WHERE attempt_id=?", (row["id"],)).fetchone()["n"]
+                self.db.execute("UPDATE attempt_questions SET marked=? WHERE attempt_id=? AND pos=?", (int(marked), row["id"], self._question_number(n, total)))
+            return self._student_state(row)
+
     def student_submit(self, token):
         """The student hands in the exam. From here the attempt can never change."""
         with self._tx():
-            row = self._attempt_by_token(token)
+            row = self._active(token)
             if row["status"] == "active":
                 row = self._submit(row, min(time.time(), row["deadline"]))
                 self.audit(row["student_id"], "student_submitted")
@@ -980,6 +1071,7 @@ class Exam:
         with self._tx():
             sess = self.session()
             now = time.time()
+            clock = sess["paused_at"] or now        # question and remaining times stand still while the exam is paused
             roster = self._roster(sess["id"])
             rows = [self._finalize_if_expired(r) for r in self.db.execute("SELECT * FROM attempts WHERE session_id=? ORDER BY student_id", (sess["id"],)).fetchall()]
             marks = {r["attempt_id"]: r for r in self.db.execute(
@@ -996,7 +1088,7 @@ class Exam:
             current_alerts = []      # things that are true right now but are not stored events
             for r in rows:
                 m, p = marks.get(r["id"]), self.presence.get(r["id"])
-                on_question = max(0, int(min(now, r["deadline"]) - r["q_started_at"]))
+                on_question = max(0, int(min(clock, r["deadline"]) - r["q_started_at"]))
                 if r["status"] == "submitted":
                     state = "submitted"
                 elif sess["status"] != "open" or not p or now - p["seen"] > DISCONNECTED_AFTER:
@@ -1017,14 +1109,14 @@ class Exam:
                                  "question": None if done else r["pos"] + 1, "section": None if done else current.get(r["id"]), "total": totals.get(r["id"], 0),
                                  "answered": m["answered"] if m else 0, "on_question_seconds": None if done else on_question,
                                  "score_so_far": round(100 * m["got"] / m["tried"]) if m and m["tried"] else None,
-                                 "seconds_left": 0 if done else max(0, int(r["deadline"] - now)), "left_window": left.get(r["id"], 0),
+                                 "seconds_left": 0 if done else max(0, int(r["deadline"] - clock)), "left_window": left.get(r["id"], 0),
                                  "used_seconds": int((r["submitted_at"] if done else now) - r["started_at"]), "extra_minutes": r["extra_seconds"] // 60})
             alerts = [{"at": e["at"], "type": e["type"], "student_id": e["student_id"], "id": e["attempt_id"]} for e in self.db.execute(
                 "SELECT e.at, e.type, e.attempt_id, t.student_id FROM events e JOIN attempts t ON t.id=e.attempt_id WHERE t.session_id=? ORDER BY e.id DESC LIMIT 40", (sess["id"],))]
             alerts += [{"at": r["submitted_at"], "type": "submitted", "student_id": r["student_id"], "id": r["id"]} for r in rows if r["status"] == "submitted"]
             alerts += current_alerts
             alerts.sort(key=lambda a: -a["at"])
-            return {"session": {"name": sess["name"], "status": sess["status"]}, "now": now, "stuck_after": STUCK_AFTER, "counts": counts,
+            return {"session": {"name": sess["name"], "status": sess["status"], "paused": bool(sess["paused_at"])}, "now": now, "stuck_after": STUCK_AFTER, "counts": counts,
                     "students": students, "alerts": alerts[:40]}
 
     # ---------- metrics ----------
@@ -1177,7 +1269,8 @@ class Exam:
         practice = [{"section": r["section"], "count": r["n"]} for r in self.db.execute("SELECT section, COUNT(*) n FROM questions WHERE session_id=? AND practice=1 GROUP BY section ORDER BY MIN(id)", (sess["id"],))]
         return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
                             "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "instant_results": bool(sess["instant_results"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
-                            "release": sess["release"], "practice_open": bool(sess["practice_open"])},
+                            "release": sess["release"], "practice_open": bool(sess["practice_open"]), "paused": bool(sess["paused_at"]),
+                            "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"])},
                 "roster": self.db.execute("SELECT COUNT(*) n FROM roster WHERE session_id=?", (sess["id"],)).fetchone()["n"],
                 "backup": self.backup_status(), "outcomes": out_avg, "flagged": sum(1 for i in items if i["flags"]),
                 "bank": {"questions": sum(sum(b["available"]) for b in blueprint), "blueprint": blueprint, "practice": practice,

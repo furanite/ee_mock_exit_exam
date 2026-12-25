@@ -113,7 +113,7 @@ class Base(unittest.TestCase):
         c.csrf = data["csrf"]
         return c
 
-    def open_exam(self, counts=(2, 1, 1), per_level=4, duration=None, shuffle=False, same_set=False, shuffle_order=True):
+    def open_exam(self, counts=(2, 1, 1), per_level=4, duration=None, shuffle=False, same_set=False, shuffle_order=True, **more):
         h = self.host()
         status, data, _, _ = h.post("/api/host/bank", raw=make_bank(per_level).encode())
         self.assertEqual((status, data["ok"]), (200, True))
@@ -121,6 +121,7 @@ class Base(unittest.TestCase):
         settings = {"blueprint": [{"section": s, "counts": list(counts)} for s in SECTIONS], "shuffle": shuffle, "same_set": same_set, "shuffle_order": shuffle_order}
         if duration:
             settings["duration_min"] = duration
+        settings.update(more)
         self.assertEqual(h.post("/api/host/settings", settings)[0], 200)
         self.assertEqual(h.post("/api/host/open")[0], 200)
         return h
@@ -310,7 +311,7 @@ class StudentFlow(Base):
         self.open_exam()
         c, state = self.student("202100417")
         self.assertEqual(sorted(state), sorted(["student_id", "name", "total", "theme", "status", "n", "seconds_left", "duration_seconds", "formulas", "image", "sections", "section", "points", "text", "options",
-                                                      "chosen", "answered", "section_of", "answered_count"]))
+                                                      "chosen", "answered", "section_of", "answered_count", "paused", "nav_rule", "reachable", "marked", "fullscreen"]))
         for path in ("/api/host/overview", "/api/host/attempt/1", "/api/host/preview"):
             self.assertEqual(c.get(path)[0], 401, path)
         for path in ("/api/host/open", "/api/host/close", "/api/host/export", "/api/host/settings", "/api/host/bank", "/api/host/session", "/api/host/password"):
@@ -863,6 +864,115 @@ class AllowedListAndExtractor(Base):
             self.assertEqual(h.get(path)[0], 404, path)
         # the exam pages keep their stricter rule
         self.assertNotIn("wasm-unsafe-eval", h.get("/host")[3]["Content-Security-Policy"])
+
+
+class ExamRules(Base):
+    def test_pause_stops_every_timer_and_gives_the_time_back(self):
+        h = self.open_exam(duration=10)
+        c, st = self.student("202100417")
+        self.assertFalse(st["paused"])
+        self.assertEqual(Client(self.port).post("/api/host/pause")[0], 401)
+        self.assertEqual(h.post("/api/host/pause")[0], 200)
+        self.assertEqual(h.post("/api/host/pause")[0], 409)
+        before = c.get("/api/student/state")[1]
+        self.assertTrue(before["paused"])
+        # nothing can be changed while paused, and the clock stands still
+        for path, body in (("/api/student/answer", {"n": 1, "choice": 1}), ("/api/student/goto", {"n": 2}), ("/api/student/mark", {"n": 1, "marked": True}), ("/api/student/submit", None)):
+            status, data, _, _ = c.post(path, body)
+            self.assertEqual((status, "paused" in data["error"]), (409, True), path)
+        with self.exam.lock:      # pretend the pause has lasted 20 minutes, twice the length of the exam
+            self.exam.db.execute("UPDATE sessions SET paused_at=paused_at-1200")
+            self.exam.db.execute("UPDATE attempts SET started_at=started_at-1200, deadline=deadline-1200, q_started_at=q_started_at-1200")
+            self.exam.db.commit()
+        during = c.get("/api/student/state")[1]
+        self.assertEqual((during["status"], during["paused"]), ("active", True))
+        self.assertLessEqual(abs(during["seconds_left"] - before["seconds_left"]), 1)
+        self.assertTrue(c.post("/api/student/ping", {})[1]["paused"])
+        live = h.get("/api/host/live")[1]
+        self.assertTrue(live["session"]["paused"])
+        self.assertLessEqual(abs(live["students"][0]["seconds_left"] - before["seconds_left"]), 1)
+        # a student who signs in during the pause still gets the full time afterwards
+        late, _ = self.student("202100418")
+        status, data, _, _ = h.post("/api/host/unpause")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(data["paused_seconds"], 1200)
+        self.assertEqual(h.post("/api/host/unpause")[0], 409)
+        after = c.get("/api/student/state")[1]
+        self.assertEqual((after["status"], after["paused"]), ("active", False))
+        self.assertLessEqual(abs(after["seconds_left"] - before["seconds_left"]), 2)
+        self.assertGreaterEqual(late.get("/api/student/state")[1]["seconds_left"], 595)
+        self.assertEqual(c.post("/api/student/answer", {"n": 1, "choice": 1})[0], 200)
+        # the pause is not counted as time spent on the question
+        c.post("/api/student/submit")
+        d = h.get("/api/host/attempt/%d" % h.get("/api/host/overview")[1]["students"][0]["id"])[1]
+        self.assertLess(d["items"][0]["seconds"] or 0, 60)
+        self.assertLess(d["seconds_used"], 60)
+
+    def test_closing_a_paused_exam_works(self):
+        h = self.open_exam()
+        c, _ = self.student("202100417")
+        h.post("/api/host/pause")
+        self.assertEqual(h.post("/api/host/close")[0], 200)
+        self.assertEqual(c.get("/api/student/state")[1]["status"], "submitted")
+
+    def test_mark_for_review_is_the_students_own_note(self):
+        h = self.open_exam()
+        c, st = self.student("202100417")
+        self.assertEqual(st["marked"], [False] * st["total"])
+        st = c.post("/api/student/mark", {"n": 3, "marked": True})[1]
+        self.assertEqual([i for i, m in enumerate(st["marked"]) if m], [2])
+        self.assertEqual(c.post("/api/student/mark", {"n": 3, "marked": "yes"})[0], 400)
+        self.assertEqual(c.post("/api/student/mark", {"n": 99, "marked": True})[0], 400)
+        self.assertEqual(c.post("/api/student/mark", {"n": 3, "marked": False})[1]["marked"][2], False)
+        c.post("/api/student/mark", {"n": 2, "marked": True})
+        c.post("/api/student/submit")
+        with self.exam.lock:      # after submitting, the database refuses even this
+            with self.assertRaises(Exception):
+                self.exam.db.execute("UPDATE attempt_questions SET marked=0")
+            self.exam.db.rollback()
+
+    def test_forward_only_rule(self):
+        self.open_exam(nav_rule="forward")
+        c, st = self.student("202100417")
+        self.assertEqual((st["nav_rule"], st["reachable"][:3]), ("forward", [True, True, False]))
+        self.assertEqual(c.post("/api/student/goto", {"n": 3})[0], 409)          # no jumping ahead
+        self.assertEqual(c.post("/api/student/answer", {"n": 2, "choice": 1})[0], 409)   # only the question on screen
+        self.assertEqual(c.post("/api/student/answer", {"n": 1, "choice": 1})[0], 200)
+        self.assertEqual(c.post("/api/student/goto", {"n": 2})[1]["n"], 2)
+        self.assertEqual(c.post("/api/student/goto", {"n": 1})[0], 409)          # no going back
+        self.assertEqual(c.post("/api/student/answer", {"n": 1, "choice": 0})[0], 409)   # and no changing it
+        self.assertEqual(c.get("/api/student/state")[1]["answered"][0], True)
+
+    def test_section_rule(self):
+        self.open_exam(nav_rule="section", shuffle_order=False)      # 4 questions per section
+        c, st = self.student("202100417")
+        self.assertEqual(st["reachable"][:6], [True, True, True, True, True, False])
+        self.assertEqual(c.post("/api/student/goto", {"n": 3})[1]["n"], 3)
+        self.assertEqual(c.post("/api/student/goto", {"n": 1})[1]["n"], 1)       # back inside the section is fine
+        self.assertEqual(c.post("/api/student/goto", {"n": 6})[0], 409)          # the next section starts at its first question
+        self.assertEqual(c.post("/api/student/answer", {"n": 5, "choice": 1})[0], 409)
+        st = c.post("/api/student/goto", {"n": 5})[1]
+        self.assertEqual(st["reachable"][:5], [False, False, False, False, True])
+        self.assertEqual(c.post("/api/student/goto", {"n": 4})[0], 409)          # the first section is closed for good
+        self.assertEqual(c.post("/api/student/answer", {"n": 2, "choice": 1})[0], 409)
+        self.assertEqual(c.post("/api/student/answer", {"n": 6, "choice": 1})[0], 200)
+
+    def test_rules_are_settings_locked_once_the_exam_opens(self):
+        h = self.host()
+        h.post("/api/host/bank", raw=make_bank(2).encode())
+        self.assertEqual(h.post("/api/host/settings", {"nav_rule": "sideways"})[0], 400)
+        self.assertEqual(h.post("/api/host/settings", {"fullscreen": "yes"})[0], 400)
+        self.assertEqual(h.post("/api/host/settings", {"nav_rule": "section", "fullscreen": True})[0], 200)
+        ses = h.get("/api/host/overview")[1]["session"]
+        self.assertEqual((ses["nav_rule"], ses["fullscreen"], ses["paused"]), ("section", True, False))
+        info = Client(self.port).get("/api/info")[1]
+        self.assertEqual((info["nav_rule"], info["fullscreen"]), ("section", True))
+        h.post("/api/host/open")
+        self.assertEqual(h.post("/api/host/settings", {"nav_rule": "free"})[0], 409)
+        h.post("/api/host/close")
+        h.post("/api/host/session", {"name": "Next"})
+        ses = h.get("/api/host/overview")[1]["session"]
+        self.assertEqual((ses["nav_rule"], ses["fullscreen"]), ("section", True))     # a new session keeps the rules
 
 
 class ResultsAndPractice(Base):

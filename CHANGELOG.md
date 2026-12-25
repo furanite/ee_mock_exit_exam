@@ -6,6 +6,10 @@ The version number is shown under the author's name on every screen.
 - The header says "Author" instead of "Made by", and shows the version number.
 - Question extractor for the host at `/host/extractor/`: Word and PDF papers to a question bank, without internet.
 - Allowed students: the host can type or paste the list of student IDs, not only upload it.
+- "Pause for everyone" on the host screen: every timer stops and each student gets the time back when the exam resumes.
+- Students can mark a question for review; the question list shows the marks.
+- New setting "Moving between questions": free, by section, or forward only.
+- New setting to take the exam in full screen, with a cover and a report to the host when a student leaves it.
 
 ## 1.4.0 (24 December 2026)
 - Students can move back and forward between questions and change answers until they submit.

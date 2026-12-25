@@ -82,6 +82,17 @@ function loginStatus(){
     : `<span class="chip neutral">${ic('lock')} This exam has ended</span>`;
   const l = $('#otherLinks'); if(l) l.innerHTML = (i && i.practice ? `<a class="linkbtn" href="/practice">${ic('bolt')} Practice questions</a>` : '') + (i && i.results ? `<a class="linkbtn" href="/results">${ic('chart')} See my results</a>` : '');
 }
+// what the students are told about moving between questions; it follows the rule the host chose for this session
+function navRuleLines(info){
+  const r = info && info.nav_rule || 'free';
+  const a = r === 'forward' ? 'You see one question at a time. Once you move on, you cannot go back to a question.'
+          : r === 'section' ? 'You can move back and forward inside a section. Once you start the next section, you cannot return.'
+          : 'You see one question at a time and can move back and forward freely.';
+  const b = r === 'forward' ? 'Choose your answer before you move on; it cannot be changed afterwards.'
+          : r === 'section' ? 'You can change answers in the section you are in, until you leave it or submit.'
+          : 'You can change any answer until you submit the exam.';
+  return `<li>${ic('one')}<span>${a}</span></li><li>${ic('check')}<span>${b}</span></li>${info && info.fullscreen ? `<li>${ic('shield')}<span>The exam runs in full screen. Leaving full screen is reported to the invigilator.</span></li>` : ''}`;
+}
 function renderLogin(){
   clearInterval(tick); document.body.classList.remove('calc-open');
   app.innerHTML = `<section class="view login"><form class="card" id="loginForm" novalidate>
@@ -91,8 +102,7 @@ function renderLogin(){
     <label for="sid">Student ID<input id="sid" inputmode="numeric" autocomplete="off" placeholder="e.g. 202100417" maxlength="12"></label>
     <p class="formerr" id="loginErr" role="alert" hidden></p>
     <ul class="rules">
-      <li>${ic('one')}<span>You see one question at a time and can move back and forward freely.</span></li>
-      <li>${ic('check')}<span>You can change any answer until you submit the exam.</span></li>
+      ${navRuleLines(state.info)}
       <li>${ic('clock')}<span>The timer starts when you begin and does not pause.</span></li>
       <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
     </ul>
@@ -132,6 +142,7 @@ function renderInstructions(sid, preview){
     e.preventDefault(); if(busy || !$('#agree').checked) return;
     if(preview){ state.left = preview.duration_seconds; return applyStudent(previewState(), false); }
     busy = true;
+    if(i.fullscreen) enterFullscreen();
     try{ applyStudent(await api('POST','/api/student/login',{student_id:sid}), false); }
     catch(x){ const er = $('#startErr'); er.textContent = x.message; er.hidden = false; shake($('#startForm')); }
     busy = false;
@@ -143,10 +154,31 @@ function applyStudent(st, animate){
   if(st.theme) applyTheme(st.theme);
   const first = !state.cur || !$('#qcard');
   state.cur = st;
-  if(st.status !== 'active'){ clearInterval(tick); return renderDone(); }
+  if(st.status !== 'active'){ clearInterval(tick); paintBlockers(); if(document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(()=>{}); return renderDone(); }
   state.left = st.seconds_left;
   if(first){ state.warned = WARN_AT.filter(t => st.seconds_left <= t || (st.duration_seconds || 0) < t * 1.5); renderExam(); startTimer(); } else paintQuestion(animate);
+  paintBlockers();
 }
+/* two things can cover the exam: the host has paused it for everyone, or this session requires full screen and the page is not in it */
+function enterFullscreen(){ const el = document.documentElement; try{ const r = el.requestFullscreen && el.requestFullscreen({navigationUI:'hide'}); if(r && r.catch) r.catch(()=>{}); }catch(_){} }
+function paintBlockers(){
+  const c = state.cur, on = c && c.status === 'active' && !state.preview && $('#qcard');
+  const paused = on && c.paused, needFs = on && !paused && c.fullscreen && document.fullscreenEnabled && !document.fullscreenElement;
+  let w = $('#blockWrap');
+  if(!paused && !needFs){ if(w) w.remove(); return; }
+  const kind = paused ? 'pause' : 'fs';
+  if(w && w.dataset.kind === kind) return;
+  if(w) w.remove();
+  closeDrawer(true); const m = $('#modalWrap'); if(m) m.remove();
+  w = document.createElement('div'); w.id = 'blockWrap'; w.dataset.kind = kind;
+  w.innerHTML = paused
+    ? `<div class="card blockcard" role="alertdialog" aria-modal="true" aria-label="Exam paused"><div class="badge-ic">${ic('clock')}</div><h2>The exam is paused</h2><p>The invigilator has paused the exam for everyone. Your answers are saved and your timer is stopped. Stay at your seat; the exam continues by itself when it is resumed.</p></div>`
+    : `<div class="card blockcard" role="alertdialog" aria-modal="true" aria-label="Full screen needed"><div class="badge-ic">${ic('shield')}</div><h2>Return to full screen</h2><p>This exam is taken in full screen. Leaving it has been reported to the invigilator. Your timer is still running.</p><button class="btn" id="fsBack">Return to full screen ${ic('arrow','arrow')}</button></div>`;
+  document.body.appendChild(w);
+  const b = $('#fsBack', w); if(b){ b.onclick = enterFullscreen; b.focus(); }
+}
+document.addEventListener('fullscreenchange', paintBlockers);
+function setPaused(p, left){ const c = state.cur; if(!c || c.status !== 'active' || !!c.paused === !!p) return; c.paused = !!p; if(left != null) state.left = left; paintTimer(); paintBlockers(); if(!p) toast(`${ic('check')} The exam has resumed.`); }
 const WARN_AT = [1800, 600, 300, 60];
 function timeWarning(){
   const t = WARN_AT.find(x => state.left <= x && !state.warned.includes(x)); if(!t) return;
@@ -171,15 +203,17 @@ function startTimer(){
   clearInterval(tick);
   let n = 0;
   tick = setInterval(async () => {
-    if(state.left > 0) state.left--;
-    paintTimer(); timeWarning();
+    const held = state.cur && state.cur.paused && !state.preview;
+    if(state.left > 0 && !held) state.left--;
+    paintTimer(); if(!held) timeWarning();
     if(state.preview){ if(state.left === 0){ clearInterval(tick); applyStudent(previewSubmit(), false); } return; }
     // tell the server this page is still open, so the host can see who is connected
-    if(n % 5 === 4) api('POST','/api/student/ping',{away: away || document.hidden}).catch(()=>{});
+    if(n % 5 === 4 || (held && n % 2 === 0)) api('POST','/api/student/ping',{away: away || document.hidden}).then(r => { if(r && r.status === 'active') setPaused(r.paused, r.seconds_left); }).catch(()=>{});
+    if(held){ n++; return; }
     // the server keeps the real clock: check in every 30 seconds and when time runs out
     if(state.left === 0 || ++n % 30 === 0){
       try{ const st = await api('GET','/api/student/state');
-        if(st.status !== 'active') applyStudent(st, false); else { state.left = st.seconds_left; if(st.n !== state.cur.n) applyStudent(st, false); } }
+        if(st.status !== 'active') applyStudent(st, false); else { state.left = st.seconds_left; if(st.n !== state.cur.n) applyStudent(st, false); else setPaused(st.paused, st.seconds_left); } }
       catch(x){ if(x.status === 401){ clearInterval(tick); state.cur = null; renderLogin(); toast('This exam was opened in another window. Sign in again to continue here.'); } }
     }
   }, 1000);
@@ -228,12 +262,14 @@ function paintQuestion(animate){
   const q = state.cur, card = $('#qcard'); if(!card) return;
   const fill = () => {
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span><span class="sp"></span>
+      <button type="button" class="tool marktool${q.marked&&q.marked[q.n-1]?' on':''}" data-act="mark" aria-pressed="${!!(q.marked&&q.marked[q.n-1])}">${ic('flag')} <span class="lbl">${q.marked&&q.marked[q.n-1]?'Marked for review':'Mark for review'}</span></button>
       <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button>
       ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
       <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
     <h1 class="qtext"><span class="qno">${q.n}.</span> ${rich(q.text)}</h1>${figure(q.image)}
     <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt${q.chosen===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${q.chosen===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
-    <div class="qfoot"><button class="btn ghost" data-act="prev"${q.n===1?' disabled':''}>${ic('arrow','flip')} Previous</button>
+    ${q.nav_rule==='forward'?`<p class="rulenote">${ic('lock')} You cannot return to this question after you move on.</p>`:q.nav_rule==='section'&&lastOfSection(q)&&q.n<q.total?`<p class="rulenote">${ic('lock')} This is the last question of ${esc(q.section)}. You cannot return to this section after you continue.</p>`:''}
+    <div class="qfoot"><button class="btn ghost" data-act="prev"${canGo(q,q.n-1)?'':' disabled'}>${ic('arrow','flip')} Previous</button>
       <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span><span class="saved" data-b="saved"></span></span>
       <button class="btn" data-act="next"><span data-b="nextlabel"></span> <kbd>Enter</kbd>${ic('arrow','arrow')}</button></div>`;
     card.classList.remove('out'); card.classList.add('in');
@@ -241,16 +277,18 @@ function paintQuestion(animate){
   };
   if(animate && !reduce.matches){ card.classList.remove('in'); card.classList.add('out'); setTimeout(fill,220); } else fill();
 }
+const canGo = (q, n) => n >= 1 && n <= q.total && (!q.reachable || q.reachable[n-1]);
+const lastOfSection = q => q.n === q.total || q.section_of[q.n] !== q.section_of[q.n-1];
 function paintMeta(){
   const q = state.cur, si = q.sections.indexOf(q.section), done = q.answered_count, left = q.total - done;
   const set=(k,v)=>$$(`[data-b=${k}]`).forEach(e=>{ if(e.textContent!==String(v)){e.textContent=v; if(k==='qn'&&e.closest('.big')){e.classList.remove('bump');void e.offsetWidth;e.classList.add('bump');}} });
   set('sid',q.student_id); set('sec',q.section); set('secn',si+1); set('qn',q.n);
-  set('answered',done); set('left',left); set('count',`${done}/${q.total}`); set('nextlabel', q.n===q.total ? 'Review and submit' : 'Next');
+  set('answered',done); set('left',left); set('count',`${done}/${q.total}`); set('nextlabel', q.n===q.total ? 'Review and submit' : q.nav_rule==='section' && lastOfSection(q) ? 'Next section' : 'Next');
   $$('[data-b=bar]').forEach(e=>e.style.width=(done/q.total*100)+'%');
   $$('.progress[role=progressbar]').forEach(e=>{e.setAttribute('aria-valuenow',done); e.setAttribute('aria-label',`${done} of ${q.total} questions answered`);});
   const secDone = i => q.section_of.every((s,k)=>s!==i||q.answered[k]);
   const rail=$('#rail'); if(rail) rail.innerHTML=q.sections.map((s,i)=>`<li class="${secDone(i)?'done':''}${i===si?' cur':''}"><span class="n">${secDone(i)?ic('check'):i+1}</span>${esc(s)}</li>`).join('');
-  $$('[data-act=prev]').forEach(b=>b.disabled=q.n===1);
+  $$('[data-act=prev]').forEach(b=>b.disabled=!canGo(q,q.n-1));
   paintNav();
 }
 /* every change goes to the server straight away; the student can change it again until they submit */
@@ -269,6 +307,7 @@ function selectOpt(i){
       if(seq === saveSeq) mark('Saved');
     }catch(x){
       if(x.status === 401) return signedOut();
+      if(x.status === 409 && /paused/.test(x.message)) setPaused(true);
       if(seq === saveSeq){ mark('Not saved'); toast(esc(x.message) + ' Your answer was not saved yet. Choose it again.'); if(state.cur && state.cur.n === n){ state.cur.chosen = null; state.cur.answered[n-1] = false; state.cur.answered_count--; $$('.opt').forEach(o=>{o.classList.remove('sel'); $('input',o).checked=false;}); paintMeta(); } }
     }
   });
@@ -276,37 +315,58 @@ function selectOpt(i){
 function signedOut(){ clearInterval(tick); closeDrawer(true); state.cur = null; renderLogin(); toast('Sign in again to continue your exam.'); }
 let moving=false;
 async function goTo(n){
-  const q = state.cur; if(!q || q.status!=='active' || moving || n<1 || n>q.total || n===q.n) return;
+  const q = state.cur; if(!q || q.status!=='active' || moving || n<1 || n>q.total || n===q.n || !canGo(q,n)) return;
   moving = true; closeDrawer();
   try{
     await saving;
     const st = state.preview ? previewGoto(n) : await api('POST','/api/student/goto',{n});
     applyStudent(st, true);
-  }catch(x){ if(x.status === 401) signedOut(); else toast(esc(x.message)); }
+  }catch(x){ if(x.status === 401) signedOut(); else if(x.status === 409 && /paused/.test(x.message)) setPaused(true); else toast(esc(x.message)); }
   moving = false;
 }
-function next(){ const q = state.cur; if(!q) return; q.n === q.total ? askSubmit() : goTo(q.n+1); }
+async function next(){
+  const q = state.cur; if(!q) return;
+  if(q.n === q.total) return askSubmit();
+  // under a one-way rule, say what is being left behind before it is too late
+  if(q.nav_rule === 'forward' && q.chosen == null){
+    if(await confirmBox('Move on without an answer?', 'You have not answered this question. You cannot come back to it, and an unanswered question scores zero.', 'Move on') === null) return;
+  } else if(q.nav_rule === 'section' && lastOfSection(q)){
+    const open = q.section_of.filter((s,k) => s === q.section_of[q.n-1] && !q.answered[k]).length;
+    if(await confirmBox('Start the next section?', `You cannot return to ${q.section} after you continue.` + (open ? ` ${open} ${open===1?'question in this section is':'questions in this section are'} still unanswered and will score zero.` : ' You have answered every question in this section.'), 'Next section') === null) return;
+  }
+  if(state.cur === q || (state.cur && state.cur.n === q.n)) goTo(q.n+1);
+}
+async function toggleMark(){
+  const q = state.cur; if(!q || q.status!=='active') return;
+  const on = !(q.marked && q.marked[q.n-1]), n = q.n;
+  q.marked = q.marked || q.answered.map(()=>false); q.marked[n-1] = on;
+  $$('.marktool').forEach(b => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); const l = $('.lbl', b); if(l) l.textContent = on ? 'Marked for review' : 'Mark for review'; });
+  paintNav();
+  if(state.preview){ state.preview.marked = state.preview.marked || {}; state.preview.marked[n-1] = on; return; }
+  try{ await api('POST','/api/student/mark',{n, marked:on}); }
+  catch(x){ if(x.status === 401) return signedOut(); if(x.status === 409 && /paused/.test(x.message)) setPaused(true); if(state.cur && state.cur.marked){ state.cur.marked[n-1] = !on; if(state.cur.n === n) paintQuestion(false); } }
+}
 function prev(){ const q = state.cur; if(q) goTo(q.n-1); }
 async function askSubmit(){
   const q = state.cur; if(!q || q.status!=='active') return;
   await saving; closeDrawer(true);
-  const left = q.total - q.answered_count;
-  const ok = await confirmBox('Submit your exam?', (left ? `You have answered ${q.answered_count} of ${q.total} questions. ${left} ${left===1?'question is':'questions are'} still unanswered and will score zero. ` : `You have answered all ${q.total} questions. `) + 'After you submit you cannot change anything.', 'Submit exam');
+  const left = q.total - q.answered_count, mk = (q.marked||[]).filter(Boolean).length;
+  const ok = await confirmBox('Submit your exam?', (mk ? `You marked ${mk} ${mk===1?'question':'questions'} for review. ` : '') + (left ? `You have answered ${q.answered_count} of ${q.total} questions. ${left} ${left===1?'question is':'questions are'} still unanswered and will score zero. ` : `You have answered all ${q.total} questions. `) + 'After you submit you cannot change anything.', 'Submit exam');
   if(ok === null || !state.cur || state.cur.status!=='active') return;
   try{ applyStudent(state.preview ? previewSubmit() : await api('POST','/api/student/submit',{}), false); }
-  catch(x){ if(x.status === 401) signedOut(); else toast(esc(x.message) + ' Your exam was not submitted yet. Try again.'); }
+  catch(x){ if(x.status === 401) signedOut(); else if(x.status === 409 && /paused/.test(x.message)) setPaused(true); else toast(esc(x.message) + ' Your exam was not submitted yet. Try again.'); }
 }
 /* the question navigator: every question number, which are answered, and a way to jump to any of them */
 function navHtml(){
   const q = state.cur;
-  return q.sections.map((sec,si)=>`<div class="navsec"><h3 class="h3">${esc(sec)}</h3><div class="navgrid">${q.section_of.map((s,k)=>s!==si?'':`<button type="button" class="navq${q.answered[k]?' ans':''}${k===q.n-1?' cur':''}" data-goto="${k+1}" aria-label="Question ${k+1}, ${q.answered[k]?'answered':'not answered'}${k===q.n-1?', current question':''}">${k+1}</button>`).join('')}</div></div>`).join('');
+  return q.sections.map((sec,si)=>`<div class="navsec"><h3 class="h3">${esc(sec)}</h3><div class="navgrid">${q.section_of.map((s,k)=>s!==si?'':`<button type="button" class="navq${q.answered[k]?' ans':''}${q.marked&&q.marked[k]?' mk':''}${k===q.n-1?' cur':''}" data-goto="${k+1}"${canGo(q,k+1)?'':' disabled'} aria-label="Question ${k+1}, ${q.answered[k]?'answered':'not answered'}${q.marked&&q.marked[k]?', marked for review':''}${k===q.n-1?', current question':''}${canGo(q,k+1)?'':', closed'}">${k+1}</button>`).join('')}</div></div>`).join('');
 }
-function paintNav(){ const b=$('#navBody'); if(b && state.cur && state.cur.status==='active'){ b.innerHTML=navHtml(); const c=state.cur; $('#navSum').innerHTML=`<div><span>Answered</span><b>${c.answered_count}</b></div><div><span>Not answered</span><b>${c.total-c.answered_count}</b></div><div><span>Questions</span><b>${c.total}</b></div>`; } }
+function paintNav(){ const b=$('#navBody'); if(b && state.cur && state.cur.status==='active'){ b.innerHTML=navHtml(); const c=state.cur; $('#navSum').innerHTML=`<div><span>Answered</span><b>${c.answered_count}</b></div><div><span>Not answered</span><b>${c.total-c.answered_count}</b></div><div><span>Marked for review</span><b>${(c.marked||[]).filter(Boolean).length}</b></div>`; } }
 function openNav(){
   const q = state.cur; if(!q || q.status!=='active') return;
-  const w = drawer('Questions', dhead('', 'Questions', 'Jump to any question. You can change answers until you submit.') + `
+  const w = drawer('Questions', dhead('', 'Questions', q.nav_rule==='forward' ? 'In this exam you move forward only. This list shows what you have answered.' : q.nav_rule==='section' ? 'Jump to any question in the section you are in. Earlier sections are closed.' : 'Jump to any question. You can change answers until you submit.') + `
     <div class="qm-sum" id="navSum"></div>
-    <div class="navkey"><span><i class="navq ans"></i>Answered</span><span><i class="navq"></i>Not answered</span><span><i class="navq cur"></i>You are here</span></div>
+    <div class="navkey"><span><i class="navq ans"></i>Answered</span><span><i class="navq"></i>Not answered</span><span><i class="navq mk"></i>Marked for review</span><span><i class="navq cur"></i>You are here</span></div>
     <div id="navBody"></div>
     <button class="btn" id="navSubmit">${ic('check')} Submit exam</button>`);
   paintNav();
@@ -352,7 +412,9 @@ function openFormulas(){
 function previewBar(){ return state.preview?`<div class="preview-bar" role="status">${ic('eye')}<span><strong>Host preview.</strong> This is exactly what students see. Nothing here is recorded.</span><button class="btn" data-act="exitpreview">Back to dashboard</button></div>`:''; }
 function previewState(){ const p=state.preview, q=p.questions[p.i]; p.answers=p.answers||{};
   return {status:'active', student_id:'Preview', total:p.questions.length, n:p.i+1, sections:p.sections, section:q.section, points:q.points, text:q.text, options:q.options, image:q.image, formulas:p.formulas, duration_seconds:p.duration, seconds_left:state.left,
-    chosen:p.i in p.answers?p.answers[p.i]:null, answered:p.questions.map((_,k)=>k in p.answers), section_of:p.questions.map(x=>p.sections.indexOf(x.section)), answered_count:Object.keys(p.answers).length}; }
+    chosen:p.i in p.answers?p.answers[p.i]:null, answered:p.questions.map((_,k)=>k in p.answers), section_of:p.questions.map(x=>p.sections.indexOf(x.section)), answered_count:Object.keys(p.answers).length,
+    paused:false, fullscreen:false, nav_rule:p.nav_rule||'free', marked:p.questions.map((_,k)=>!!(p.marked&&p.marked[k])),
+    reachable:(()=>{ const so=p.questions.map(x=>p.sections.indexOf(x.section)), r=p.nav_rule||'free', nx=so.findIndex((s,k)=>k>p.i&&s!==so[p.i]); return so.map((s,k)=>r==='forward'?(k===p.i||k===p.i+1):r==='section'?(s===so[p.i]||k===nx):true); })()}; }
 function previewAnswer(n,i){ state.preview.answers[n-1]=i; }
 function previewGoto(n){ state.preview.i=n-1; return previewState(); }
 function previewSubmit(){ const p=state.preview; return {status:'submitted', student_id:'Preview', total:p.questions.length, answered:Object.keys(p.answers||{}).length}; }
@@ -360,7 +422,7 @@ async function startPreview(){
   try{
     const d = await api('GET','/api/host/preview');
     clearInterval(poll); closeDrawer(true);
-    state.preview = {questions:d.questions, sections:d.sections, i:0, duration:d.duration_seconds, formulas:d.formulas};
+    state.preview = {questions:d.questions, sections:d.sections, i:0, duration:d.duration_seconds, formulas:d.formulas, nav_rule:d.nav_rule};
     state.left = d.duration_seconds; state.cur = null;
     renderInstructions('Preview', d);
   }catch(x){ hostError(x); }
@@ -373,6 +435,7 @@ app.addEventListener('click',e=>{
   if(a.dataset.act==='next') next();
   if(a.dataset.act==='prev') prev();
   if(a.dataset.act==='nav') openNav();
+  if(a.dataset.act==='mark') toggleMark();
   if(a.dataset.act==='exitpreview') exitPreview();
   if(a.dataset.act==='formulas') openFormulas();
   if(a.dataset.act==='zoomin'||a.dataset.act==='zoomout') setZoom((+document.body.dataset.zoom||0)+(a.dataset.act==='zoomin'?1:-1));
@@ -507,9 +570,9 @@ function renderDash(animate){
   const ov=state.ov, s=ov.stats, ses=ov.session, bank=ov.bank, C=2*Math.PI*49, st=ses.status;
   const kpi=(i,icn,l,v,suf,sub,hero)=>`<div class="card kpi${hero?' hero':''}" style="--i:${i}"><div class="kic">${ic(icn)}</div><div><div class="l">${l}</div><div class="v" ${typeof v==='number'?`data-count="${v}" data-suf="${suf}"`:''}>${typeof v==='number'?0+suf:esc(v)}</div><div class="s">${sub}</div></div></div>`;
   const maxH=Math.max(1,...s.histogram), passBand=Math.floor(ses.pass_mark/10);
-  const status = st==='open' ? `<span class="live"><i></i>Open · ${s.in_progress} still writing</span>` : st==='draft' ? `<span class="chip pts">${ic('clock')} Not opened yet</span>` : `<span class="chip neutral">${ic('lock')} Closed</span>`;
+  const status = st==='open' && ses.paused ? `<span class="chip pts">${ic('clock')} Paused · timers stopped</span>` : st==='open' ? `<span class="live"><i></i>Open · ${s.in_progress} still writing</span>` : st==='draft' ? `<span class="chip pts">${ic('clock')} Not opened yet</span>` : `<span class="chip neutral">${ic('lock')} Closed</span>`;
   const main = st==='draft' ? `<button class="btn" id="openBtn" ${bank.exam_questions?'':'disabled'}>${ic('bolt')} Open the exam</button>`
-    : st==='open' ? `<button class="btn" id="closeBtn">${ic('lock')} Close the exam</button>` : `<button class="btn" id="newBtn">${ic('copy')} New session</button>`;
+    : st==='open' ? `<button class="btn ${ses.paused?'':'ghost'}" id="pauseBtn">${ic('clock')} ${ses.paused?'Resume the exam':'Pause for everyone'}</button><button class="btn" id="closeBtn">${ic('lock')} Close the exam</button>` : `<button class="btn" id="newBtn">${ic('copy')} New session</button>`;
   const setup = st!=='draft' ? '' : `<div class="card panel setup"><h2>${ic('gear')} Before you open the exam</h2><ol class="steps">
       <li class="${bank.questions?'ready':''}"><span class="n">${bank.questions?ic('check'):1}</span><span><strong>Build or upload the question bank.</strong> ${bank.questions?`${bank.questions} exam questions are loaded${bank.practice_questions?`, plus ${bank.practice_questions} practice questions`:''}.`:'No questions yet.'} ${ov.roster?`${ov.roster} students are on the student list.`:'Optional: add a student list so only your students can sign in.'}</span></li>
       <li class="${bank.exam_questions?'ready':''}"><span class="n">${bank.exam_questions?ic('check'):2}</span><span><strong>Check the exam settings.</strong> Each student gets ${bank.exam_questions} questions worth ${bank.exam_points} points, ${ses.duration_min} minutes, pass mark ${ses.pass_mark}%. ${bank.exam_questions<bank.questions?(ses.same_set?'The questions are picked at random when you open the exam, and every student gets the same ones.':'Each student gets their own random pick.'):'Every question in the bank is used.'}${ses.shuffle_order?' The order differs per student.':''}</span></li>
@@ -566,6 +629,9 @@ function renderDash(animate){
   const act=(id,title,text,ok,path,body,done)=>{ const b=$(id); if(b) b.onclick=async()=>{ const r=await confirmBox(title,text,ok,body); if(r===null) return; try{ await api('POST',path,r||{}); toast(`${ic('check')} ${done}`); await loadDash(true); }catch(x){ hostError(x); } }; };
   act('#openBtn','Open the exam?',`Students will be able to sign in and start. Each gets ${bank.exam_questions} questions and ${ses.duration_min} minutes. After this, the question bank and exam settings cannot be changed for this session.`,'Open the exam','/api/host/open',null,'The exam is open.');
   act('#closeBtn','Close the exam?',`${s.in_progress} student${s.in_progress===1?' is':'s are'} still writing. Closing submits every attempt as it stands and nobody else can sign in. This cannot be undone.`,'Close the exam','/api/host/close',null,'The exam is closed.');
+  const pb=$('#pauseBtn'); if(pb) pb.onclick=async()=>{
+    if(!ses.paused && await confirmBox('Pause the exam for everyone?','Every student sees a "paused" screen and every timer stops. Answers stay saved. Use this for a power or network problem. When you resume, each student has exactly the time they had left.','Pause the exam')===null) return;
+    try{ const r=await api('POST',ses.paused?'/api/host/unpause':'/api/host/pause',{}); toast(`${ic('check')} ${ses.paused?`The exam has resumed. It was paused for ${dur(r.paused_seconds||0)}.`:'The exam is paused. No timer is running.'}`); await loadDash(true); }catch(x){ hostError(x); } };
   act('#newBtn','Start a new session?','The current results stay saved on the Pi. Download them first if you have not. The new session keeps the question bank and settings and starts with no students.','Start new session','/api/host/session','name','New session started.');
   $('#stuTable').addEventListener('click',async e=>{
     const b=e.target.closest('[data-att]'); if(b) return openAttempt(+b.dataset.att);
@@ -856,7 +922,7 @@ function paintStrip(){
 function openLive(){
   if($('#liveWrap')) return;
   const w = document.createElement('div'); w.id = 'liveWrap'; w.setAttribute('role','region'); w.setAttribute('aria-label','Live monitoring');
-  w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="sp"></span><span class="chip neutral">${ic('lock')} Read-only</span></div>
+  w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="chip pts" id="livePaused" hidden>${ic('clock')} Exam paused: timers are stopped</span><span class="sp"></span><span class="chip neutral">${ic('lock')} Read-only</span></div>
     <div class="live-kpis" id="liveKpis"></div>
     <div class="live-cols"><div><div class="live-bar"><div class="live-filters" id="liveFilters" role="group" aria-label="Show"></div></div><div class="live-grid" id="liveGrid"></div></div>
       <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed"></ol></aside></div>`;
@@ -871,6 +937,7 @@ function openLive(){
 }
 function closeLive(){ const w = $('#liveWrap'); if(w){ w.remove(); document.body.classList.remove('live-open'); } }
 function paintLive(){
+  const lp = $('#livePaused'); if(lp && state.live) lp.hidden = !state.live.session.paused;
   const w = $('#liveWrap'), d = state.live; if(!w || !d) return;
   const c = d.counts, all = d.students, active = all.filter(x=>x.state!=='submitted');
   const avg = active.length ? Math.round(active.reduce((a,x)=>a+x.answered,0)/active.length) : 0, total = all.length ? all[0].total : 0;
@@ -918,9 +985,14 @@ function openSettings(){
       <label class="field">Pass mark (%)<input id="sPass" type="number" min="0" max="100" value="${ses.pass_mark}" ${dis}></label>
       <label class="field wide">Look (theme)<select id="sTheme">${THEMES.map(t=>`<option value="${t.id}" ${t.id===ses.theme?'selected':''}>${t.name}</option>`).join('')}</select></label>
     </div>
+    <label class="field">Moving between questions<select id="sNav" ${dis}>
+      <option value="free"${ses.nav_rule==='free'?' selected':''}>Free: back and forward anywhere, answers can change until submitting</option>
+      <option value="section"${ses.nav_rule==='section'?' selected':''}>By section: free inside a section, no return to an earlier section</option>
+      <option value="forward"${ses.nav_rule==='forward'?' selected':''}>Forward only: no going back, an answer is final once the student moves on</option></select></label>
     <div class="checks">
       <label class="check"><input type="checkbox" id="sSame" ${ses.same_set?'checked':''} ${dis}><span><strong>Every student gets the same questions.</strong> One random pick per section and point level is made when the exam opens. Turn this off to give each student their own random pick.</span></label>
       <label class="check"><input type="checkbox" id="sOrder" ${ses.shuffle_order?'checked':''} ${dis}><span><strong>Question order differs per student.</strong> Questions stay grouped by section; the order inside each section is shuffled for each student.</span></label>
+      <label class="check"><input type="checkbox" id="sFull" ${ses.fullscreen?'checked':''} ${dis}><span><strong>Students take the exam in full screen.</strong> The exam fills the screen when it starts. If a student leaves full screen, the exam is covered until they return, and you are told.</span></label>
       <label class="check"><input type="checkbox" id="sShuffle" ${ses.shuffle?'checked':''} ${dis}><span><strong>Shuffle the A to D options per student.</strong> Turn this off if any question says "all of the above" or refers to an option by its letter.</span></label>
     </div>
     <div><h3 class="h3">Questions per section</h3><p class="muted helptext">Choose how many 1, 2 and 4 point questions each section has. When the bank holds more than you ask for, every student gets a different random pick.</p>
@@ -977,7 +1049,7 @@ function openSettings(){
     const data={theme:$('#sTheme').value, practice_open:$('#sPractice').checked, instant_results:$('#sInstant').checked};
     if(ses.status==='closed'&&$('#sRelease').value!==ses.release) data.release=$('#sRelease').value;
     if(draft){ data.name=$('#sName').value.trim(); data.duration_min=Math.floor(+$('#sDur').value); data.pass_mark=Math.floor(+$('#sPass').value);
-      Object.assign(data,{same_set:$('#sSame').checked, shuffle_order:$('#sOrder').checked, shuffle:$('#sShuffle').checked, instructions:$('#sInstr').value, formula_text:$('#sFormula').value});
+      Object.assign(data,{nav_rule:$('#sNav').value, fullscreen:$('#sFull').checked, same_set:$('#sSame').checked, shuffle_order:$('#sOrder').checked, shuffle:$('#sShuffle').checked, instructions:$('#sInstr').value, formula_text:$('#sFormula').value});
       if(bp.length) data.blueprint=bp.map((b,s)=>({section:b.section,counts:read()[s]})); }
     try{ await api('POST','/api/host/settings',data); closeDrawer(); await loadDash(true); toast(`${ic('check')} Settings saved.`); }catch(x){ hostError(x); }
   };

@@ -18,6 +18,7 @@ For students
 - The screen always shows how many questions are answered and how many are left, and asks for confirmation before submitting with unanswered questions.
 - Right after submitting, each student sees their own score, pass or not, and section scores (the host can turn this off). The questions and correct answers are not shown at that point.
 - Questions can carry a picture and formulas (written as `$...$`, drawn by a copy of KaTeX served from the Pi).
+- Students can mark questions for review. The host chooses how students move between questions (free, by section, or forward only) and whether the exam runs in full screen.
 - Countdown timer kept by the server with warnings at 30, 10, 5 and 1 minutes, an on-screen scientific calculator, a formula sheet and larger or smaller text.
 - After the host releases results: a personal report at `/results` (student ID plus the result code shown at the end of the exam) with section and outcome scores, pacing feedback, an optional answer review and progress across sessions.
 - Practice mode at `/practice` with explanations and section drills. Practice questions are never used in the exam.
@@ -30,6 +31,7 @@ For the department
 - "View as student" preview in which nothing is recorded.
 - Live dashboard: average, median, spread, pass rate, score distribution, section and learning-outcome averages, accuracy by question weight, hardest questions, and each student's attempt with strongest and weakest areas.
 - Live monitoring while the exam is open: a strip on the dashboard and a full screen with one tile per student showing the current question, answers so far, time on the question and score so far, with separate colours for away from the window, stuck on a question and disconnected, and a feed of alerts. It is read-only.
+- Pause for everyone: one button stops every timer during a power or network problem; on resume each student has exactly the time they had left.
 - Invigilation aids: flags when a student leaves the exam window, copies or pastes; extra time for one student; "Allow sign-in again" after a computer failure.
 - Question quality report (how well each question separates strong from weak students), comparison with past sessions, and print layouts that save as PDF from the browser's print dialog.
 - One click exports every metric and attempt into a folder and a ZIP of the same folder, including `results.xlsx`, an Excel workbook with a dashboard of charts and sheets for students, sections, outcomes, questions, answers and invigilation.
