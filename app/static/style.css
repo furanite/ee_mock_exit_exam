@@ -152,7 +152,7 @@ body[data-theme=E] .side .tbox .timer{font-size:22px}
 body[data-side=rail] .side>:not(.rail):not(.idbox),body[data-side=big] .side .rail{display:none}
 body[data-theme=E] .exam-grid{padding:0 0 0 0;gap:0;align-items:stretch}
 body[data-theme=E] .side{background:var(--side-bg);padding:28px;border-radius:0 32px 0 0;position:relative;overflow:clip}
-body[data-theme=E] .side>*{position:relative}
+body[data-theme=E] .side>:where(:not(.tbox)){position:relative}
 body[data-theme=E] .side .rays{position:absolute;left:0;bottom:0;width:260px;height:260px;opacity:.2;animation:spin 60s linear infinite;transform-origin:0 100%}
 @keyframes spin{to{transform:rotate(8deg)}}
 body:not([data-theme=E]) .rays{display:none}

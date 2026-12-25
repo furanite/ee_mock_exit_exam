@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from exam_core import Exam, ExamError  # noqa: E402
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-MAX_JSON = 16 * 1024
+MAX_JSON = 128 * 1024            # the longest formula sheet plus instructions, in any alphabet
+MAX_ID = 2 ** 53                 # no real record number is larger
 MAX_BANK = 30 * 1024 * 1024      # a ZIP with pictures
 MAX_UPLOAD = 3 * 1024 * 1024
 SECURITY_HEADERS = {
@@ -33,6 +34,16 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                                "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 }
+
+
+def _is_number(text):
+    """A plain record number from a web address. str.isdigit alone also accepts characters such as \u00b2."""
+    return text.isascii() and text.isdigit() and len(text) <= 9
+
+
+def _is_id(value):
+    """A record number from a JSON body."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < MAX_ID
 
 
 class RateLimiter:
@@ -110,11 +121,11 @@ class App:
         self.extractor = load_extractor()
         self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
         self.host_fail_all = RateLimiter(30, 15 * 60)    # and 30 in total, whatever the address
-        self.student_login_ip = RateLimiter(30, 60)
-        self.requests_ip = RateLimiter(600, 60)
+        self.student_login_ip = RateLimiter(60, 60)
+        self.requests_ip = RateLimiter(3000, 60)         # high enough for a whole lab that shares one address behind a router
         self.results_fail_ip = RateLimiter(10, 15 * 60)   # wrong result codes per address
         self.results_fail_id = RateLimiter(5, 15 * 60)    # and per student ID
-        self.slots = threading.BoundedSemaphore(128)
+        self.slots = threading.BoundedSemaphore(256)
         self.https = False
 
 
@@ -173,7 +184,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ExamError("Unsupported request.", 415)
         try:
             data = json.loads(self._body(MAX_JSON).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+            json.dumps(data, ensure_ascii=False).encode("utf-8")      # refuses broken characters that cannot be stored
+        except (ValueError, RecursionError):      # UnicodeError is a ValueError
             raise ExamError("Invalid request.", 400)
         if not isinstance(data, dict):
             raise ExamError("Invalid request.", 400)
@@ -303,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True})
 
     def _get_media(self, raw_id):
-        if not raw_id.isdigit() or len(raw_id) > 9:
+        if not _is_number(raw_id):
             raise ExamError("Not found.", 404)
         mime, data = self.app.exam.media(int(raw_id), is_host=bool(self._host_csrf()), student_token=self._cookie("sx"), results_token=self._cookie("rx"))
         self._send(200, data, mime, cache="private, max-age=600")
@@ -374,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get_host_attempt(self, raw_id):
         self._require_host(False)
-        if not raw_id.isdigit() or len(raw_id) > 9:
+        if not _is_number(raw_id):
             raise ExamError("Attempt not found.", 404)
         self._json(200, self.app.exam.attempt(int(raw_id)))
 
@@ -388,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _int_param(self, name):
         value = parse_qs(urlsplit(self.path).query).get(name, [""])[0]
-        if not value.isdigit() or len(value) > 9:
+        if not _is_number(value):
             raise ExamError("Not found.", 404)
         return int(value)
 
@@ -400,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(True)
         data = self._json_body()
         qid = data.get("id")
-        if qid is not None and (not isinstance(qid, int) or isinstance(qid, bool)):
+        if qid is not None and not _is_id(qid):
             raise ExamError("Question not found.", 404)
         if data.get("delete") is True:
             self.app.exam.delete_question(qid)
@@ -432,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post_host_extra_time(self):
         self._require_host(True)
         data = self._json_body()
-        if not isinstance(data.get("id"), int) or isinstance(data.get("id"), bool):
+        if not _is_id(data.get("id")):
             raise ExamError("Attempt not found.", 404)
         self.app.exam.extra_time(data["id"], data.get("minutes"))
         self._json(200, {"ok": True})
@@ -480,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post_host_resume(self):
         self._require_host(True)
         attempt_id = self._json_body().get("id")
-        if not isinstance(attempt_id, int) or isinstance(attempt_id, bool):
+        if not _is_id(attempt_id):
             raise ExamError("Attempt not found.", 404)
         self.app.exam.allow_resume(attempt_id)
         self._json(200, {"ok": True})
@@ -498,31 +510,70 @@ class Handler(BaseHTTPRequestHandler):
         self.app.exam.set_password(data.get("new"))
         self._json(200, {"ok": True}, extra=[self._set_cookie("hx", "", 0)])
 
+    def _session_choice(self):
+        """Which session to export; None means the current one."""
+        session_id = self._json_body().get("session") if self.headers.get("Content-Length", "0") != "0" else None
+        if session_id is not None and not _is_id(session_id):
+            raise ExamError("Session not found.", 404)
+        return session_id
+
     def _post_host_excel(self):
         self._require_host(True)
-        session_id = self._json_body().get("session") if int(self.headers.get("Content-Length") or 0) else None
-        if session_id is not None and (not isinstance(session_id, int) or isinstance(session_id, bool)):
-            raise ExamError("Session not found.", 404)
+        session_id = self._session_choice()
         data, name = self.app.exam.excel(session_id)
         self._send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                    extra=[("Content-Disposition", 'attachment; filename="%s"' % name), ("X-Export-Name", name)])
 
     def _post_host_export(self):
         self._require_host(True)
-        session_id = self._json_body().get("session") if int(self.headers.get("Content-Length") or 0) else None
-        if session_id is not None and (not isinstance(session_id, int) or isinstance(session_id, bool)):
-            raise ExamError("Session not found.", 404)
+        session_id = self._session_choice()
         zip_path, name = self.app.exam.export(session_id)
         with open(zip_path, "rb") as fh:
             data = fh.read()
         self._send(200, data, "application/zip", extra=[("Content-Disposition", 'attachment; filename="%s"' % name), ("X-Export-Name", name)])
 
 
+class ExamHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128      # a whole lab signing in at once
+    daemon_threads = True
+    max_per_ip = 96               # open connections from one address; a browser uses about six
+
+    def __init__(self, *args):
+        self.open_by_ip, self.open_lock = {}, threading.Lock()
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        """One computer that opens many slow connections must not use up the room meant for everyone."""
+        ip = client_address[0]
+        with self.open_lock:
+            full = self.open_by_ip.get(ip, 0) >= self.max_per_ip
+            if not full:
+                self.open_by_ip[ip] = self.open_by_ip.get(ip, 0) + 1
+        if full:
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:         # no thread could be started, so nothing else will give the place back
+            self._release(ip)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._release(client_address[0])
+
+    def _release(self, ip):
+        with self.open_lock:
+            self.open_by_ip[ip] -= 1
+            if not self.open_by_ip[ip]:
+                del self.open_by_ip[ip]
+
+
 def make_server(host, port, data_dir, cert=None, key=None, backup_dir=None):
     app = App(data_dir, backup_dir)
     handler = type("BoundHandler", (Handler,), {"app": app})
-    server_class = type("ExamHTTPServer", (ThreadingHTTPServer,), {"request_queue_size": 128})  # a whole lab signing in at once
-    server = server_class((host, port), handler)
+    server = ExamHTTPServer((host, port), handler)
     if cert:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -530,7 +581,6 @@ def make_server(host, port, data_dir, cert=None, key=None, backup_dir=None):
         # the handshake happens in each connection's own thread, so one slow client cannot hold up the rest
         server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         app.https = True
-    server.daemon_threads = True
     server.app = app
     return server
 

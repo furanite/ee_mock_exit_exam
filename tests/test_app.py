@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -1181,6 +1182,66 @@ class Backup(Base):
     def test_backup_without_a_folder_explains_what_to_do(self):
         h = self.host()
         self.assertEqual(h.post("/api/host/backup")[0], 409)
+
+
+class Hardening(Base):
+    """Faults found by attacking and overloading the app; each one must stay fixed."""
+
+    def test_an_id_followed_by_a_line_break_is_not_a_second_identity(self):
+        self.open_exam()
+        self.student("20210001")
+        self.assertEqual(Client(self.port).post("/api/student/login", {"student_id": "20210001\n"})[0], 400)
+
+    def test_the_longest_formula_sheet_and_instructions_can_be_saved(self):
+        h = self.host()
+        body = {"formula_text": "\u03a9" * 20000, "instructions": "\u0627" * 4000}
+        self.assertEqual(h.post("/api/host/settings", raw=json.dumps(body, ensure_ascii=False).encode(), headers={"Content-Type": "application/json"})[0], 200)
+        self.assertEqual(len(h.get("/api/host/overview")[1]["session"]["formula_text"]), 20000)
+
+    def test_malformed_values_get_a_clear_refusal_not_a_server_error(self):
+        h = self.host()
+        self.assertTrue(h.post("/api/host/bank", raw=make_bank().encode())[1]["ok"])
+        for path, body in (("/api/host/settings", {"blueprint": [5]}), ("/api/host/settings", {"blueprint": [{"section": [], "counts": [0, 0, 0]}]}),
+                           ("/api/host/settings", {"name": "\ud800"}), ("/api/host/resume", {"id": 10 ** 30}), ("/api/host/excel", {"session": 10 ** 30}),
+                           ("/api/results/login", {"student_id": "20210001", "code": "\u0627\u0628"})):
+            status = h.post(path, body)[0]
+            self.assertTrue(400 <= status < 500, (path, body, status))
+        self.assertEqual(h.get("/api/host/session-overview?id=%C2%B2")[0], 404)
+
+    def test_a_whole_class_can_open_released_results_at_the_same_moment(self):
+        h = self.open_exam()
+        codes = {}
+        for i in range(30):
+            c, _ = self.student(str(20210000 + i))
+            codes[str(20210000 + i)] = c.post("/api/student/submit")[1]["result_code"]
+            self.server.app.student_login_ip.clear("127.0.0.1")
+        h.post("/api/host/close")
+        self.assertEqual(h.post("/api/host/settings", {"release": "summary"})[0], 200)
+        out = []
+        threads = [threading.Thread(target=lambda s=s, k=k: out.append(Client(self.port).post("/api/results/login", {"student_id": s, "code": k})[0])) for s, k in codes.items() for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(out, [200] * 90)
+
+    def test_one_computer_cannot_use_up_every_connection(self):
+        held, self.server.app.student_login_ip.limit = [], 10 ** 6
+        try:
+            for _ in range(self.server.max_per_ip + 20):
+                s = socket.create_connection(("127.0.0.1", self.port))
+                s.sendall(b"POST /api/student/login HTTP/1.0\r\nX-Requested-With: exam\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{")
+                held.append(s)
+            time.sleep(0.3)
+            self.assertEqual(self.server.open_by_ip["127.0.0.1"], self.server.max_per_ip)
+            other = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=("127.0.0.2", 0))
+            other.request("GET", "/api/info")
+            self.assertEqual(other.getresponse().status, 200)
+        finally:
+            for s in held:
+                s.close()
+        time.sleep(0.5)
+        self.assertNotIn("127.0.0.1", self.server.open_by_ip)      # every place is given back
 
 
 if __name__ == "__main__":

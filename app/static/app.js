@@ -296,6 +296,7 @@ let saving = Promise.resolve(), saveSeq = 0;
 function selectOpt(i){
   const q = state.cur, opts=$$('.opt'); if(!opts[i] || !q || q.status!=='active') return;
   if(q.chosen === i) return;
+  if(q.saved === undefined) q.saved = q.chosen;
   opts.forEach((o,k)=>{o.classList.toggle('sel',k===i); if(k===i) $('input',o).checked=true;});
   if(q.chosen == null){ q.answered_count++; q.answered[q.n-1] = true; }
   q.chosen = i; paintMeta();
@@ -304,11 +305,14 @@ function selectOpt(i){
   saving = saving.then(async () => {
     try{
       if(state.preview) previewAnswer(n, i); else { const st = await api('POST','/api/student/answer',{n, choice:i}); if(st.status!=='active') return applyStudent(st,false); }
+      q.saved = i;
       if(seq === saveSeq) mark('Saved');
     }catch(x){
       if(x.status === 401) return signedOut();
       if(x.status === 409 && /paused/.test(x.message)) setPaused(true);
-      if(seq === saveSeq){ mark('Not saved'); toast(esc(x.message) + ' Your answer was not saved yet. Choose it again.'); if(state.cur && state.cur.n === n){ state.cur.chosen = null; state.cur.answered[n-1] = false; state.cur.answered_count--; $$('.opt').forEach(o=>{o.classList.remove('sel'); $('input',o).checked=false;}); paintMeta(); } }
+      if(seq === saveSeq){ mark('Not saved'); toast(esc(x.message) + ' Your answer was not saved yet. Choose it again.'); if(state.cur === q){      // show again what the server holds: the earlier answer, or none
+        if(q.saved == null){ q.answered_count--; q.answered[n-1] = false; }
+        q.chosen = q.saved; $$('.opt').forEach((o,k)=>{ o.classList.toggle('sel', k===q.saved); $('input',o).checked = k===q.saved; }); paintMeta(); } }
     }
   });
 }
@@ -394,7 +398,7 @@ function renderDone(){
 function resultCard(r){
   const C = 2*Math.PI*49;
   return `<div class="card instant"><h2>${ic('trophy')} Your result</h2>
-    <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${r.percent} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-r.percent/100)}"/></svg><b>${Math.round(r.percent)}%</b></div>
+    <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${r.percent} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-r.percent/100)}"/></svg><b>${r.percent}%</b></div>
       <div class="instant-side"><span class="chip ${r.passed?'ok':'bad'}">${ic(r.passed?'check':'x')} ${r.passed?'Passed':'Not passed'} · pass mark ${r.pass_mark}%</span>
         <strong class="instant-pts">${r.points} of ${r.total_points} points</strong>
         <div class="tiers"><div>Correct<b>${r.correct}</b></div><div>Incorrect<b>${r.incorrect}</b></div><div>Not answered<b>${r.unanswered}</b></div></div></div></div>
@@ -445,9 +449,10 @@ app.addEventListener('change',e=>{ if(e.target.name==='ans') selectOpt(+e.target
 addEventListener('keydown',e=>{
   if(!$('#qcard')||e.ctrlKey||e.metaKey||e.altKey) return;
   if(e.target.closest('#calc')||e.target.tagName==='INPUT'&&e.target.type!=='radio') return;
+  if($('#modalWrap')) return;      // a letter typed while "Submit your exam?" is open must not change an answer
   const i='abcd'.indexOf(e.key.toLowerCase());
   if(i>=0&&e.key.length===1){selectOpt(i);e.preventDefault();}
-  else if($('#drawerWrap')||$('#modalWrap')) return;
+  else if($('#drawerWrap')) return;
   else if(e.key==='Enter'&&!e.target.closest('button')){next();e.preventDefault();}
   else if(e.key==='ArrowRight'&&state.cur&&state.cur.n<state.cur.total){next();e.preventDefault();}
   else if(e.key==='ArrowLeft'){prev();e.preventDefault();}
@@ -461,8 +466,11 @@ function calcEval(src,deg,ans){
   const peek=()=>s[i], eat=c=>{if(s[i]===c){i++;return true}return false};
   const isD=c=>c>='0'&&c<='9'||c==='.';
   const toRad=x=>deg?x*Math.PI/180:x;
-  const F={sin:x=>Math.sin(toRad(x)),cos:x=>Math.cos(toRad(x)),tan:x=>Math.tan(toRad(x)),log:Math.log10,ln:Math.log,sqrt:Math.sqrt};
-  function expr(){let v=term();for(;;){if(eat('+'))v+=term();else if(eat('-'))v-=term();else return v;}}
+  // Math.sin(Math.PI) is 1.2e-16, not 0: tidy such leftovers so sin 180° is 0 and tan 90° is an error, as on a real calculator
+  const tidy=(v,x)=>Math.abs(v)<1e-14&&Math.abs(x)>1?0:v, S=x=>tidy(Math.sin(toRad(x)),x), K=x=>tidy(Math.cos(toRad(x)),x);
+  const add=(a,b)=>{const v=a+b;return Math.abs(v)<1e-15*Math.max(Math.abs(a),Math.abs(b))?0:v;};   // 0.1+0.2-0.3 is 0
+  const F={sin:S,cos:K,tan:x=>K(x)===0?NaN:S(x)===0?0:Math.tan(toRad(x)),log:Math.log10,ln:Math.log,sqrt:Math.sqrt};
+  function expr(){let v=term();for(;;){if(eat('+'))v=add(v,term());else if(eat('-'))v=add(v,-term());else return v;}}
   function term(){let v=unary();for(;;){if(eat('*'))v*=unary();else if(eat('/'))v/=unary();else if(i<s.length&&(peek()==='('||/[a-zA-Z]/.test(peek())||isD(peek())))v*=unary();else return v;}}
   function unary(){if(eat('-'))return -unary();if(eat('+'))return unary();return power();}
   function power(){let b=postfix();if(eat('^'))return Math.pow(b,unary());return b;}
@@ -730,14 +738,14 @@ function confirmBox(title,text,ok,field){
 /* ---------- host: one student's attempt (read-only: there is nothing here that can change it) ---------- */
 async function openAttempt(id){
   let a; try{ a=await api('GET','/api/host/attempt/'+id); }catch(x){ return hostError(x); }
-  const C=2*Math.PI*49, done=a.status==='submitted', pm=a.pass_mark, sc=Math.round(a.percent);
+  const C=2*Math.PI*49, done=a.status==='submitted', pm=a.pass_mark, sc=a.percent;
   const when=t=>t?new Date(t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
   const EV={left_window:'Left the exam window',returned:'Came back to the exam window',fullscreen_exit:'Left full screen',copy:'Tried to copy',paste:'Tried to paste'};
   const wrap=drawer(`Attempt for student ${a.student_id}`, dhead(`<span class="chip neutral">${ic('lock')} Read-only record</span>`,`${a.name?esc(a.name)+' · ':'Student '}${esc(a.student_id)}`,
       `${done?'Submitted':'In progress'} · started ${when(a.started_at)} · ${dur(a.seconds_used)} used · ${a.points} of ${a.total_points} points · marked automatically`)+`
     <div class="ringrow"><div class="ring"><svg viewBox="0 0 120 120" role="img" aria-label="Score ${sc} percent"><circle class="bg" cx="60" cy="60" r="49"/><circle class="fg" cx="60" cy="60" r="49" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C*(1-a.percent/100)}"/></svg><b>${sc}%</b></div>
-      <div class="chipcol">${done?`<span class="chip ${a.passed?'ok':'bad'}">${ic(a.passed?'check':'x')} ${a.passed?'Passed':`Below the ${pm}% pass mark`}</span><span class="chip ok">${ic('trophy')} Strongest: ${esc(a.strongest)}</span><span class="chip bad">${ic('target')} Needs work: ${esc(a.weakest)}</span>`:`<span class="chip pts">${ic('clock')} Still writing: question ${Math.min(a.progress+1,a.questions)} of ${a.questions}</span>`}</div></div>
-    <div class="tiers"><div>Correct<b>${a.correct}</b>of ${a.questions}</div><div>Incorrect<b>${a.incorrect}</b>answered wrong</div><div>Unanswered<b>${a.unanswered}</b>${done?'ran out of time':'so far'}</div></div>
+      <div class="chipcol">${done?`<span class="chip ${a.passed?'ok':'bad'}">${ic(a.passed?'check':'x')} ${a.passed?'Passed':`Below the ${pm}% pass mark`}</span><span class="chip ok">${ic('trophy')} Strongest: ${esc(a.strongest)}</span><span class="chip bad">${ic('target')} Needs work: ${esc(a.weakest)}</span>`:`<span class="chip pts">${ic('clock')} Still writing: on question ${a.position}, answered ${a.progress} of ${a.questions}</span>`}</div></div>
+    <div class="tiers"><div>Correct<b>${a.correct}</b>of ${a.questions}</div><div>Incorrect<b>${a.incorrect}</b>answered wrong</div><div>Unanswered<b>${a.unanswered}</b>${done?'left blank':'so far'}</div></div>
     <div class="btnrow"><button class="btn ghost" id="aPrint">${ic('print')} Print or save as PDF</button>${!done&&state.ov.session.status==='open'&&a.session===state.ov.session.name?`<button class="btn ghost" id="aExtra">${ic('clock')} Extra time</button>`:''}</div>
     <p class="muted small nomargin">Result code for this student: <strong class="monoid">${esc(a.result_code)}</strong>${a.extra_minutes?` · ${a.extra_minutes} extra minutes given`:''}</p>
     ${a.events.length?`<div><h3 class="h3 mb12">${ic('flag')} Invigilation log</h3><ol class="evlog">${a.events.map(e=>`<li><time>${new Date(e.at*1000).toLocaleTimeString()}</time>${EV[e.type]||esc(e.type)}</li>`).join('')}</ol></div>`:''}
@@ -995,7 +1003,7 @@ function openSettings(){
       <label class="check"><input type="checkbox" id="sFull" ${ses.fullscreen?'checked':''} ${dis}><span><strong>Students take the exam in full screen.</strong> The exam fills the screen when it starts. If a student leaves full screen, the exam is covered until they return, and you are told.</span></label>
       <label class="check"><input type="checkbox" id="sShuffle" ${ses.shuffle?'checked':''} ${dis}><span><strong>Shuffle the A to D options per student.</strong> Turn this off if any question says "all of the above" or refers to an option by its letter.</span></label>
     </div>
-    <div><h3 class="h3">Questions per section</h3><p class="muted helptext">Choose how many 1, 2 and 4 point questions each section has. When the bank holds more than you ask for, every student gets a different random pick.</p>
+    <div><h3 class="h3">Questions per section</h3><p class="muted helptext">Choose how many 1, 2 and 4 point questions each section has. When the bank holds more than you ask for, the questions are picked at random.</p>
     ${bp.length?`<div class="tablewrap flat"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Share of exam</th></tr></thead><tbody>${bp.map(row).join('')}</tbody></table></div>
     <div class="tiers mt12" id="setTotals"></div>`:`<p class="muted">Upload a question bank first.</p>`}</div>
     ${bp.length&&draft?`<details class="pctbox"><summary>${ic('target')} Fill in the table from percentages</summary>

@@ -39,7 +39,7 @@ The timer starts when you press Start and does not pause.
 Every question has four options and exactly one correct answer. There is no penalty for a wrong answer, so answer every question.
 Use only the on-screen calculator and the formula sheet. Phones, notes and other websites are not allowed.
 Stay in this window until you submit. Leaving the exam window is reported to the invigilator."""
-STUDENT_ID_RE = re.compile(r"^[0-9]{5,12}$")
+STUDENT_ID_RE = re.compile(r"[0-9]{5,12}\Z")     # \Z, not $: $ would also accept an ID followed by a line break
 MAX_QUESTIONS = 2000
 _rng = secrets.SystemRandom()
 
@@ -304,6 +304,7 @@ class Exam:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
         self._migrate()
+        self.cohorts = {}       # session id -> class averages of a closed session, which can no longer change
         self.presence = {}      # attempt id -> {"seen": time, "away": bool}; live monitoring only, never stored
         try:
             os.chmod(os.path.join(self.data_dir, "exam.sqlite3"), 0o600)
@@ -323,7 +324,8 @@ class Exam:
         self.db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?,?,?,?)", (time.time(), actor, action, str(detail)[:500]))
 
     def get_meta(self, key):
-        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        with self.lock:      # one connection serves every thread, so every read takes the lock too
+            row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else None
 
     def set_meta(self, key, value):
@@ -644,8 +646,10 @@ class Exam:
                 if not isinstance(data["blueprint"], list):
                     raise ExamError("Invalid blueprint.")
                 for item in data["blueprint"]:
-                    section, counts = (item or {}).get("section"), (item or {}).get("counts")
-                    if section not in avail or not isinstance(counts, list) or len(counts) != 3:
+                    if not isinstance(item, dict):
+                        raise ExamError("Invalid blueprint.")
+                    section, counts = item.get("section"), item.get("counts")
+                    if not isinstance(section, str) or section not in avail or not isinstance(counts, list) or len(counts) != 3:
                         raise ExamError("Invalid blueprint.")
                     for count, level in zip(counts, POINT_LEVELS):
                         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
@@ -1384,7 +1388,7 @@ class Exam:
 
     def results_login(self, student_id, code):
         """A student opens their results with their ID and the result code shown when they submitted. Returns a signed token."""
-        if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id) or not isinstance(code, str) or len(code) > 20:
+        if not isinstance(student_id, str) or not STUDENT_ID_RE.match(student_id) or not isinstance(code, str) or len(code) > 20 or not code.isascii():
             return None
         code = code.strip().upper().replace(" ", "")
         with self.lock:
@@ -1404,6 +1408,14 @@ class Exam:
             raise ExamError("Please sign in to see your results.", 401)
         return student_id
 
+    def _cohort(self, sess):
+        """Class averages for one closed session. Worked out once: a whole class opens its results at the same moment."""
+        if sess["id"] not in self.cohorts:
+            ov = self._overview(sess, self._all_details(sess))
+            self.cohorts[sess["id"]] = {"average": ov["stats"]["average"], "sections": ov["sections"], "students": ov["stats"]["submitted"],
+                                        "seconds": {i["qid"]: i["avg_seconds"] for i in ov["item_analysis"]}}
+        return self.cohorts[sess["id"]]
+
     def results(self, token):
         student_id = self.results_student(token)
         with self._tx():
@@ -1413,19 +1425,18 @@ class Exam:
             for row in rows:
                 d = self._attempt_detail(row, row["pass_mark"])
                 sess = self._session_by_id(row["session_id"])
-                ov = self._overview(sess, self._all_details(sess))
-                cohort = {i["qid"]: i["avg_seconds"] for i in ov["item_analysis"]}
+                cohort = self._cohort(sess)
                 review = row["release"] == "review"
                 items = []
                 for i in d["items"]:
                     item = {"n": i["n"], "section": i["section"], "points": i["points"], "outcome": i["outcome"], "is_correct": i["is_correct"], "answered": i["choice"] is not None,
-                            "seconds": i["seconds"], "cohort_seconds": cohort.get(i["qid"])}
+                            "seconds": i["seconds"], "cohort_seconds": cohort["seconds"].get(i["qid"])}
                     if review:
                         item.update(text=i["text"], options=i["options"], choice=i["choice"], correct=i["correct"], explanation=i["explanation"], image=i["image"])
                     items.append(item)
                 history.append({"session": row["sname"], "date": row["started_at"], "percent": d["percent"], "passed": d["passed"]})
                 reports.append({"session": row["sname"], "date": row["started_at"], "review": review, "pass_mark": row["pass_mark"], "duration_seconds": int(row["deadline"] - row["started_at"]),
-                                "cohort": {"average": ov["stats"]["average"], "sections": ov["sections"], "students": ov["stats"]["submitted"]},
+                                "cohort": {k: cohort[k] for k in ("average", "sections", "students")},
                                 **{k: d[k] for k in ("points", "total_points", "percent", "passed", "seconds_used", "correct", "incorrect", "unanswered", "questions", "sections", "levels", "outcomes", "strongest", "weakest")},
                                 "items": items})
             name = next((r["name"] for r in self.db.execute("SELECT name FROM roster WHERE student_id=? ORDER BY session_id DESC LIMIT 1", (student_id,))), "")
