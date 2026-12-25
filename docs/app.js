@@ -23,6 +23,7 @@ const QUESTIONS = [
   {s:3,p:1,t:'Which is the SI unit of magnetic flux density?',o:['Weber','Tesla','Henry','Ampere per metre'],a:1},
   {s:4,p:4,t:'What is the 8-bit two\'s complement representation of −37?',o:['1101 1011','1010 0101','1101 1010','0010 0101'],a:0},
 ];
+let ALLOWED = new Map(); // student IDs the host allows to sign in (empty = any ID)
 let BANK = QUESTIONS, EQ = QUESTIONS, ES = SECTIONS.slice(), BP = null;
 const sysRand = n => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; };
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = sysRand(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -88,12 +89,15 @@ function renderLogin(){
       <li>${ic('calc')}<span>An on-screen calculator is available throughout.</span></li>
     </ul>
     <button class="btn" type="submit">Begin exam ${ic('arrow','arrow')}</button>
-    <span class="muted" style="font-size:13px">Demo: any ID of 6 or more digits works.</span>
+    <span class="bad-note" id="sidErr" role="alert" hidden></span>
+    <span class="muted" style="font-size:13px">${ALLOWED.size?`Only the ${ALLOWED.size} student IDs allowed by the host can sign in.`:'Demo: any ID of 5 to 12 digits works. The host can limit sign-in to a list of IDs.'}</span>
   </form></section>`;
   $('#loginForm').addEventListener('submit',e=>{
     e.preventDefault();
     const v=$('#sid').value.trim();
-    if(!/^\d{6,12}$/.test(v)){const c=$('#loginForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');$('#sid').focus();return;}
+    const refuse=m=>{const c=$('#loginForm'),er=$('#sidErr');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');er.textContent=m;er.hidden=false;$('#sid').focus();};
+    if(!/^\d{5,12}$/.test(v)) return refuse('Enter your student ID using digits only.');
+    if(ALLOWED.size&&!ALLOWED.has(v)) return refuse('This student ID is not on the list for this exam. Check the number, or ask the invigilator.');
     if(!BP.flat().some(n=>n>0)){toast('The exam has no questions yet. Set them in the Host view.');return;}
     drawExam(); state.times=[]; state.qStart=Date.now();
     Object.assign(state,{sid:v,screen:'exam',qi:0,answers:[],left:EXAM_SECONDS});
@@ -376,6 +380,7 @@ function renderDash(){
   <div class="dash-top"><h1>Session overview</h1><span class="muted">Fall mock · 20 Dec 2026</span><span class="live"><i></i>Live · ${s.n-s.done} still writing</span>
     <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${BANK.length}</span></button>
+    <button class="btn ghost" id="allowBtn">${ic('id')} Allowed students <span class="chip neutral" style="padding:2px 8px">${ALLOWED.size||'off'}</span></button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn ghost" id="qualityBtn">${ic('target')} Question quality</button>
@@ -405,12 +410,12 @@ function renderDash(){
       <td><span class="mini"><i style="width:${q.pct}%"></i></span><b>${q.pct}%</b> <span class="muted">of ${q.shown}</span></td><td>${'ABCD'[q.top]}${q.top===q.a?' (correct)':` (correct is ${'ABCD'[q.a]})`}</td><td>${ms(q.secs)}</td></tr>`).join('')}</tbody></table></div>
   <div class="card tablewrap"><table><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
     <tbody>${STUDENTS.map((st,i)=>{const SN=st.secNames||SECTIONS,SP=st.secPct||st.sec,hi=SP.indexOf(Math.max(...SP)),lo=SP.indexOf(Math.min(...SP));
-      return `<tr style="--i:${i}"><td class="id">${esc(st.id)}${st.real?' <span class="chip pts" style="padding:2px 8px">You</span>':''}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
+      return `<tr style="--i:${i}"><td class="id">${esc(st.id)}${st.real?' <span class="chip pts" style="padding:2px 8px">You</span>':''}${ALLOWED.get(st.id)?` <span class="muted" style="font-family:var(--font);font-weight:500">${esc(ALLOWED.get(st.id))}</span>`:''}</td><td>${st.done?`<span class="chip ok">${ic('check')} Submitted</span>`:`<span class="chip pts">${ic('clock')} In progress</span>`}</td>
       <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?esc(SN[hi]):'—'}</td><td>${st.done?esc(SN[lo]):'—'}</td>
       <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
   </section>`;
   $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
-  $('#bankBtn').onclick=openBank; $('#previewBtn').onclick=startPreview;
+  $('#bankBtn').onclick=openBank; $('#allowBtn').onclick=openAllowed; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
   $('#qualityBtn').onclick=openQuality; $('#qualityAll').onclick=openQuality;
   $$('table').forEach(t=>t.addEventListener('click',e=>{const b=e.target.closest('[data-stu]'); if(b) openDrawer(STUDENTS[+b.dataset.stu]);}));
@@ -597,6 +602,48 @@ async function readBankZip(buf){
     const res=checkBank(text,pics); res.errs=errs.concat(res.errs); res.urls=made; return res;
   }catch(err){ made.forEach(x=>URL.revokeObjectURL(x)); return fail(/ZIP/.test(err.message)?err.message:'The ZIP file is damaged.'); }
 }
+/* ---------- host: allowed students (only these IDs can sign in) ---------- */
+let ALLOWED_TEXT='';
+// one student per line: the ID, then optionally a comma, tab or space and the name; the same rules as the Raspberry Pi version
+function checkAllowed(text){
+  const list=new Map(), errs=[];
+  text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!/^student_id\b/i.test(l)).forEach((l,k)=>{
+    const m=l.match(/^"?([^",;\t ]+)"?\s*[,;\t ]?\s*(.*)$/), id=m[1], name=(m[2]||'').replace(/^"|"$/g,'').replace(/""/g,'"').trim();
+    if(!/^\d{5,12}$/.test(id)) errs.push(`Line ${k+1}: the student ID must be 5 to 12 digits.`);
+    else if(list.has(id)) errs.push(`Line ${k+1}: student ID ${id} appears twice.`);
+    else if(name.length>80) errs.push(`Line ${k+1}: the name is too long.`);
+    else list.set(id,name); });
+  if(list.size>5000) errs.push('A list can hold at most 5000 students.');
+  return {list,errs};
+}
+function openAllowed(){
+  closeDrawer(true);
+  const wrap=document.createElement('div'), n=ALLOWED.size; wrap.id='drawerWrap';
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Allowed students">
+    <div class="dhead"><div><h2>Allowed students</h2><span class="muted">Optional. With a list, only the student IDs on it can sign in, and their names appear in the results.</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <div class="tiers" style="flex:none;grid-template-columns:1fr"><div>Allowed<b>${n||'—'}</b>${n?'student IDs':'no list: any ID can sign in'}</div></div>
+    <div><h3 class="h3">Type or paste the IDs</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One student per line: the ID, then optionally a comma and the name. You can copy a column straight from Excel, or choose a CSV file with the columns <code>student_id,name</code>.</p>
+      <textarea id="allowText" class="rostertext" rows="9" spellcheck="false" placeholder="202100417, Sara Ahmed&#10;202100418, Omar Khalid&#10;202100419">${esc(ALLOWED_TEXT)}</textarea></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><button class="btn" id="allowSave">${ic('check')} Save the list</button>
+      <label class="btn ghost" style="cursor:pointer">${ic('upload')} Choose a CSV file<input type="file" id="allowFile" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+      <button class="linkbtn" id="allowSample">${ic('bolt')} Fill in a sample list</button></div>
+    <div id="allowOut" aria-live="polite"></div>
+    ${n?`<button class="btn ghost" id="allowOff">${ic('x')} Remove the list (any ID can sign in)</button>`:''}
+    <p class="muted" style="font-size:13px;margin:0">In this demo the list lasts until the page is reloaded. In the Raspberry Pi version it is saved with the session and checked by the server.</p></aside>`;
+  document.body.appendChild(wrap);
+  const ta=$('#allowText'); $('#dClose').focus();
+  $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  const set=(list,text)=>{ ALLOWED=list; ALLOWED_TEXT=text; closeDrawer(); renderDash(); toast(`${ic('check')} ${list.size?`Allowed students saved: ${list.size}. Only these IDs can sign in.`:'List removed. Any ID can sign in.'}`); };
+  $('#allowSave').onclick=()=>{ const r=checkAllowed(ta.value);
+    if(r.errs.length){ $('#allowOut').innerHTML=`<div class="bankres"><span class="chip bad">${ic('x')} The list needs fixing. Nothing was changed.</span><ul class="errs">${r.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${r.errs.length>8?`<li>and ${r.errs.length-8} more</li>`:''}</ul></div>`; return; }
+    set(r.list,[...r.list].map(([id,nm])=>id+(nm?', '+nm:'')).join('\n')); };
+  $('#allowFile').onchange=e=>{ const f=e.target.files[0]; if(!f) return; if(f.size>1e6){ $('#allowOut').innerHTML=`<span class="chip bad">${ic('x')} The file is larger than 1 MB.</span>`; return; }
+    const r=new FileReader(); r.onload=()=>{ ta.value=String(r.result).replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim()&&!/^\s*student_id\b/i.test(l)).join('\n'); toast('File read. Check the list, then save it.'); }; r.readAsText(f); };
+  $('#allowSample').onclick=()=>{ ta.value='202100417, Sara Ahmed\n202100418, Omar Khalid\n202100419, Lina Hassan\n202100420'; ta.focus(); };
+  const off=$('#allowOff'); if(off) off.onclick=()=>set(new Map(),'');
+}
 let pending=null;
 function openBank(){
   closeDrawer(true); pending=null;
@@ -604,6 +651,7 @@ function openBank(){
   wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Question bank">
     <div class="dhead"><div><h2>Question bank</h2><span class="muted">Upload the questions before the exam starts. The bank locks once the first student signs in.</span></div>
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <a class="extlink" href="question-extractor/" target="_blank" rel="noopener">${ic('bolt')}<span><strong>Have the questions in Word or PDF papers?</strong> Open the question extractor. It reads the papers on your computer, lets you check each question, and downloads an "Exam app file" (ZIP) to upload in step 2.</span>${ic('arrow')}</a>
     <div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel and Google Sheets can both save as CSV.</p>
       <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button>
       <p class="muted" style="margin:12px 0 0;font-size:14px"><strong>Pictures are optional.</strong> To give a question a picture, add a column called <code>image</code> after <code>correct</code> and write the picture's file name in it, for example <code>fig1.png</code>. Then put the CSV and the pictures together in one ZIP file and upload the ZIP. PNG, JPEG, GIF and WebP pictures work, up to 2 MB each.</p></div>

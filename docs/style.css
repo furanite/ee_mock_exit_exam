@@ -513,3 +513,10 @@ body[data-theme=J] .qimg{align-self:center;justify-self:center;margin-inline:aut
 .picstrip{display:flex;gap:8px;flex-wrap:wrap}
 .picstrip img{height:64px;width:auto;max-width:140px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:var(--r-sm);padding:4px}
 .drawer code{font:600 13px var(--mono,ui-monospace,monospace);background:var(--surface2);padding:1px 5px;border-radius:5px}
+.rostertext{width:100%;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);padding:10px 12px;font:500 14px/1.6 var(--mono,ui-monospace,Consolas,monospace);resize:vertical;min-height:140px}
+.bad-note{color:#B3261E;font:600 14px var(--font);text-align:center}
+body[data-theme=B] .bad-note,body[data-theme=I] .bad-note{color:#FF9B93}
+.extlink{display:flex;gap:12px;align-items:center;text-decoration:none;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:var(--r-sm);padding:12px 14px;font-size:14px}
+.extlink:hover{border-color:var(--accent,#F26B1F)}
+.extlink>span{flex:1}
+.extlink svg{flex:none;width:20px;height:20px}
