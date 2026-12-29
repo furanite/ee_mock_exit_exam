@@ -1,0 +1,51 @@
+name: Pi app checks
+# Runs after every change to the Raspberry Pi version: the unit tests on three Python versions (the app uses only the
+# standard library), and a whole exam day in three browser engines: Chromium (Chrome, Edge), Firefox and WebKit (Safari).
+on:
+  push:
+    branches: [pi-app]
+  pull_request:
+    branches: [pi-app]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pi-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    name: Unit tests, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+      - name: Install scripts are valid shell
+        run: bash -n deploy/install.sh && bash -n deploy/make-cert.sh && bash -n deploy/setup-wifi.sh
+  browser:
+    name: Exam day in ${{ matrix.browser }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright and the browser
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps ${{ matrix.browser }}
+      - run: node tests/browser_smoke.js
+        env:
+          BROWSER: ${{ matrix.browser }}
