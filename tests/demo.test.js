@@ -176,6 +176,8 @@ tests['the guided tour runs on a first visit, step by step, and not again'] = Ob
   await page.goto(BASE + 'index.html'); await page.waitForSelector('#tourWrap', { timeout: 5000 });
   const steps = await page.evaluate(() => TOUR.length), bad = [];
   for (let i = 0; i < steps; i++) { await page.waitForTimeout(380);
+    // the highlight glides to its new place: measure only once it has arrived
+    await page.waitForFunction(() => { const h = document.querySelector('.tour-hole'), r = h.getBoundingClientRect(); return Math.abs(r.width - parseFloat(h.style.width)) < 0.5 && Math.abs(r.height - parseFloat(h.style.height)) < 0.5; }, null, { timeout: 5000 });
     const o = await page.evaluate(() => { const c = document.querySelector('.tour-card').getBoundingClientRect(), h = document.querySelector('.tour-hole').getBoundingClientRect(), s = TOUR[tourAt];
       return { at: tourAt, inside: c.left >= 0 && c.top >= 0 && c.right <= innerWidth && c.bottom <= innerHeight, overlap: h.width > 0 && !(c.right < h.left || c.left > h.right || c.bottom < h.top || c.top > h.bottom), target: !s.el || !!document.querySelector(s.el), focus: document.activeElement.dataset.tour }; });
     if (!o.inside || o.overlap || !o.target || o.focus !== 'next') bad.push(JSON.stringify(o));
