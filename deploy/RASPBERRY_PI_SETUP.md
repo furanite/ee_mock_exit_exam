@@ -185,3 +185,29 @@ Limits to know before using it for a class:
 - It needs Raspberry Pi OS Bookworm or newer (NetworkManager).
 - While it is an access point, the Pi cannot join another Wi-Fi network.
 - These two scripts could not be tried on a real Pi when they were written. Rehearse them before an exam day.
+
+## 12. Rehearsal with simulated students (do this once before the first real exam)
+
+This shows whether your Pi, on your network, copes with a full class. It takes about 15 minutes.
+
+1. On the host screen start a **new session**, upload a question bank, set the counts and **open the exam**.
+   Leave the allowed-student list empty and sign-in codes off for this rehearsal.
+2. On the Pi, in a terminal:
+
+   ```
+   cd /opt/ee_mock_exit_exam
+   python3 tools/load_test.py --url https://127.0.0.1 --insecure --students 100 --host-password "your host password"
+   ```
+
+   One hundred simulated students sign in over a minute, answer every question with a few seconds of thinking,
+   and submit. Watch the host dashboard and the live monitor on another computer while it runs.
+3. The last line says **PASS**, **PASS, BUT SLOW** or **FAIL**, above a table of how long the Pi took to answer.
+   Under one second for 95% of requests is comfortable. Send the whole output to the maintainer if it is not a PASS.
+4. While it runs, also sign in from two or three real lab computers as students (any IDs) and answer a few
+   questions, to check the network between the lab and the Pi, which the simulated students do not use.
+5. Download the results once (to check the export), then **close the exam and start a new session**, so the
+   rehearsal attempts (IDs starting 99) stay out of real results.
+
+On the development machine (4 processor cores, not a Pi) 100 simulated students answering a 120-question exam
+much faster than real students finished with no errors, 95% of requests answered within 5 ms. A Raspberry Pi is
+slower, which is why this rehearsal on the real device matters.
