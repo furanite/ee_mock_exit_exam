@@ -484,6 +484,14 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
 
+    def _get_host_library(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.library())
+
+    def _post_host_library_add(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.library_add(self._json_body().get("keys")))
+
     def _get_host_bank_template(self):
         self._require_host(False)
         import report_xlsx

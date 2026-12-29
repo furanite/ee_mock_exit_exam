@@ -812,13 +812,42 @@ async function openAttempt(id){
 
 /* ---------- host: question bank (build it here, or upload a file) ---------- */
 const CSV_HEAD='section,points,question,option_a,option_b,option_c,option_d,correct';
+/* ---------- host: question library (every question from every session, with how it did) ---------- */
+async function openLibrary(){
+  let d; try{ d=await api('GET','/api/host/library'); }catch(x){ return hostError(x); }
+  const qs=d.questions, secs=[...new Set(qs.map(q=>q.section))];
+  const used=qs.filter(q=>q.answered_by).length;
+  drawer('Question library', dhead('','Question library',`Every question this Pi has held, from all ${d.sessions} ${d.sessions===1?'session':'sessions'}, with how students did on it. Pick questions to copy into the current bank.`)+`
+    <div class="tiers"><div>Questions<b>${qs.length}</b>in the library</div><div>Used in an exam<b>${used}</b>${qs.length-used} never used</div><div>In the current bank<b>${qs.filter(q=>q.in_bank).length}</b>already there</div></div>
+    <div class="fields"><label class="field">Section<select id="lSec"><option value="">All sections</option>${secs.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+      <label class="field">Show<select id="lShow"><option value="">All questions</option><option value="new">Not in the current bank</option><option value="never">Never used in an exam</option><option value="hard">Hard: under 40% correct</option><option value="easy">Easy: over 90% correct</option></select></label>
+      <label class="field">Points<select id="lPts"><option value="">Any</option><option>1</option><option>2</option><option>4</option></select></label>
+      <label class="field">Search<input id="lText" placeholder="words in the question"></label></div>
+    <div class="btnrow">${d.editable?`<button class="btn" id="lAdd" disabled>${ic('plus')} Add selected to the bank</button><button class="btn ghost" id="lAll">Select all shown</button>`:'<span class="muted helptext">The bank is locked because this session has been opened. Start a new session to build a bank from the library.</span>'}<button class="btn ghost" id="lBack">Back to the bank</button><span class="muted" id="lCount" aria-live="polite"></span></div>
+    <div class="tablewrap flat"><table class="small libtable"><thead><tr><th></th><th>Section</th><th>Pts</th><th>Question</th><th>Sessions</th><th>Answered by</th><th>Correct</th><th>Last used</th></tr></thead><tbody id="lBody"></tbody></table></div>
+    <p class="muted helptext">A question counts as the same question when its section, points, text, options and answer all match. Change any of these and it is listed as a new question with its own numbers.</p>`,'wide');
+  const picked=new Set();
+  const shown=()=>{ const sec=$('#lSec').value, show=$('#lShow').value, pts=$('#lPts').value, t=$('#lText').value.trim().toLowerCase();
+    return qs.filter(q=>(!sec||q.section===sec)&&(!pts||q.points===+pts)&&(!t||q.text.toLowerCase().includes(t))&&(show===''||(show==='new'&&!q.in_bank)||(show==='never'&&!q.answered_by)||(show==='hard'&&q.percent!==null&&q.percent<40)||(show==='easy'&&q.percent!==null&&q.percent>90))); };
+  const paint=()=>{ const list=shown();
+    $('#lBody').innerHTML=list.slice(0,400).map(q=>`<tr><td>${q.in_bank?'<span class="chip neutral">In the bank</span>':d.editable?`<input type="checkbox" data-k="${q.key}" ${picked.has(q.key)?'checked':''} aria-label="Select this question">`:''}</td><td>${esc(q.section)}</td><td>${q.points}</td><td class="libq">${rich(q.text)}<span class="muted small">Answer: ${'ABCD'[q.correct]}. ${rich(q.options[q.correct])||'(picture)'}${q.pictures?` · ${q.pictures} ${q.pictures===1?'picture':'pictures'}`:''}${q.practice?' · practice only':''}</span></td><td>${q.sessions||'—'}</td><td>${q.answered_by||'—'}</td><td>${q.percent===null?'—':`<span class="${q.percent<40?'wrong':q.percent>90?'good':''}">${q.percent}%</span>`}</td><td class="nowrap">${q.last_used?new Date(q.last_used*1000).toLocaleDateString([], {dateStyle:'medium'}):'—'}</td></tr>`).join('')||'<tr><td colspan="8" class="muted">No questions match.</td></tr>';
+    $('#lCount').textContent=`${list.length} shown${list.length>400?' (first 400 listed; narrow the filters to see the rest)':''}${picked.size?` · ${picked.size} selected`:''}`;
+    const a=$('#lAdd'); if(a) a.disabled=!picked.size; };
+  ['#lSec','#lShow','#lPts'].forEach(id=>$(id).onchange=paint); $('#lText').oninput=paint; paint();
+  $('#lBody').addEventListener('change',e=>{ const k=e.target.dataset.k; if(!k) return; e.target.checked?picked.add(k):picked.delete(k); paint(); });
+  $('#lBack').onclick=()=>openBank();
+  if(!d.editable) return;
+  $('#lAll').onclick=()=>{ shown().filter(q=>!q.in_bank).forEach(q=>picked.add(q.key)); paint(); };
+  $('#lAdd').onclick=async()=>{ try{ const r=await api('POST','/api/host/library-add',{keys:[...picked]}); await loadDash(false); toast(`${ic('check')} ${r.added} ${r.added===1?'question':'questions'} added to the bank.`); openLibrary(); }catch(x){ if(x.status===401) return hostError(x); toast(esc(x.message)); } };
+}
+
 async function openBank(){
   let list; try{ list=await api('GET','/api/host/questions'); }catch(x){ return hostError(x); }
   const draft=list.editable, qs=list.questions, secs=[...new Set(qs.map(q=>q.section))];
   const nPrac=qs.filter(q=>q.practice).length, nPic=qs.filter(q=>q.image||q.explanation_image||(q.option_images||[]).some(Boolean)).length;
   const wrap=drawer('Question bank', dhead('','Question bank',draft?'Write questions here one at a time, or upload a file. The bank locks when the exam is opened.':'This session has been opened, so the bank is locked. Start a new session to change it.')+`
     <div class="tiers"><div>Exam questions<b>${qs.length-nPrac}</b>in ${new Set(qs.filter(q=>!q.practice).map(q=>q.section)).size} sections</div><div>Practice questions<b>${nPrac}</b>never used in the exam</div><div>With a picture<b>${nPic}</b>pictures are optional</div></div>
-    <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a>${draft?`<a class="btn ghost plainlink" href="/host/extractor/" target="_blank" rel="noopener">${ic('bolt')} Make a bank from Word or PDF papers</a>`:''}</div>
+    <div class="btnrow">${draft?`<button class="btn" id="addQ">${ic('plus')} Add a question</button>`:''}<button class="btn ghost" id="libBtn">${ic('book')} Question library</button><a class="btn ghost plainlink" href="/api/host/bank-download" download>${ic('download')} Download the bank (ZIP)</a>${draft?`<a class="btn ghost plainlink" href="/host/extractor/" target="_blank" rel="noopener">${ic('bolt')} Make a bank from Word or PDF papers</a>`:''}</div>
     ${draft?`<p class="muted helptext">The question extractor opens in a new tab. It reads Word and PDF question papers on this computer, lets you check each question, and downloads an "Exam app file" (ZIP) that you upload here.</p>`:''}
     ${draft?`<details class="pctbox" ${qs.length?'':'open'}><summary>${ic('upload')} Upload a file instead</summary>
       <p class="muted helptext">An Excel workbook (.xlsx) or a CSV file with one question per row. Points must be 1, 2 or 4, and correct is A, B, C or D. Optional extra columns: <code>image</code>, <code>outcome</code>, <code>explanation</code>, <code>practice</code> (yes for practice questions), <code>image_a</code> to <code>image_d</code> (a picture for an option) and <code>explanation_image</code>. If any question has a picture, put the Excel or CSV file and the pictures in one ZIP file. A valid file replaces the whole bank; if any row is wrong, nothing changes.</p>
@@ -854,6 +883,7 @@ async function openBank(){
     }catch(x){ if(x.status===401) return hostError(x); out.innerHTML=`<span class="chip bad">${ic('x')} ${esc(x.message)}</span>`; }
     const bf=$('#bankFile'); if(bf) bf.value='';
   };
+  $('#libBtn').onclick=openLibrary;
   $('#bankFile').onchange=e=>send(e.target.files[0]);
   const drop=$('#drop');
   ['dragover','dragenter'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('over');}));

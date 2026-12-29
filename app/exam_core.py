@@ -762,6 +762,79 @@ class Exam:
                     zf.writestr(img["name"], bytes(img["data"]))
             return buf.getvalue()
 
+    # ---------- question library: every question this Pi has ever held, with how it performed ----------
+    @staticmethod
+    def _qkey(r):
+        """Two rows are the same question when the section, points, text, options and answer all match."""
+        return hashlib.sha256(json.dumps([r["section"], r["points"], r["text"], r["a"], r["b"], r["c"], r["d"], r["correct"]]).encode()).hexdigest()[:24]
+
+    def _library(self):
+        stats = {r["question_id"]: r for r in self.db.execute(
+            "SELECT aq.question_id, COUNT(*) seen, SUM(CASE WHEN a.is_correct=1 THEN 1 ELSE 0 END) ok "
+            "FROM attempt_questions aq JOIN attempts t ON t.id=aq.attempt_id LEFT JOIN answers a ON a.attempt_id=aq.attempt_id AND a.pos=aq.pos "
+            "WHERE t.status='submitted' GROUP BY aq.question_id")}
+        sessions = {r["id"]: r for r in self.db.execute("SELECT id, name, created_at FROM sessions")}
+        items = {}
+        for r in self.db.execute("SELECT * FROM questions ORDER BY id"):
+            item = items.setdefault(self._qkey(r), {"seen": 0, "ok": 0, "sessions": set(), "last_used": None})
+            item["row"] = r                                       # the newest copy wins: it has the latest explanation and pictures
+            st = stats.get(r["id"])
+            if st:
+                item["seen"] += st["seen"]
+                item["ok"] += st["ok"] or 0
+                item["sessions"].add(r["session_id"])
+                item["last_used"] = max(item["last_used"] or 0, sessions[r["session_id"]]["created_at"])
+        return items
+
+    def library(self):
+        with self.lock:
+            sess = self.session()
+            items = self._library()
+            current = {self._qkey(r) for r in self.db.execute("SELECT * FROM questions WHERE session_id=?", (sess["id"],))}
+            out = []
+            for key, it in items.items():
+                r = it["row"]
+                out.append({"key": key, "section": r["section"], "points": r["points"], "text": r["text"], "options": [r["a"], r["b"], r["c"], r["d"]], "correct": r["correct"],
+                            "outcome": r["outcome"], "practice": bool(r["practice"]), "pictures": sum(1 for c in PIC_COLS if r[c]),
+                            "sessions": len(it["sessions"]), "answered_by": it["seen"], "percent": round(100.0 * it["ok"] / it["seen"], 1) if it["seen"] else None,
+                            "last_used": it["last_used"], "in_bank": key in current})
+            out.sort(key=lambda q: (q["section"].lower(), q["points"], q["text"].lower()))
+            return {"editable": sess["status"] == "draft", "sessions": self.db.execute("SELECT COUNT(*) n FROM sessions").fetchone()["n"], "questions": out}
+
+    def library_add(self, keys):
+        """Copy questions from the library into the current bank. Questions already in the bank are skipped."""
+        if not isinstance(keys, list) or not 1 <= len(keys) <= MAX_QUESTIONS or not all(isinstance(k, str) and re.fullmatch(r"[0-9a-f]{24}", k) for k in keys):
+            raise ExamError("Choose the questions to add.")
+        with self._tx():
+            sess = self.session()
+            self._require_draft(sess, "The question bank")
+            items = self._library()
+            current = {self._qkey(r) for r in self.db.execute("SELECT * FROM questions WHERE session_id=?", (sess["id"],))}
+            have = self.db.execute("SELECT COUNT(*) n FROM questions WHERE session_id=?", (sess["id"],)).fetchone()["n"]
+            added = 0
+            for key in dict.fromkeys(keys):
+                it = items.get(key)
+                if not it or key in current:
+                    continue
+                if have + added >= MAX_QUESTIONS:
+                    raise ExamError("A bank can hold at most %d questions." % MAX_QUESTIONS)
+                r = it["row"]
+                names = {}
+                for col in PIC_COLS:                              # bring the pictures along, under a name that cannot clash
+                    if r[col] and r[col] not in names:
+                        img = self.db.execute("SELECT mime, data FROM images WHERE session_id=? AND name=?", (r["session_id"], r[col])).fetchone()
+                        if img:
+                            names[r[col]] = "lib%s-%s.%s" % (key[:8], secrets.token_hex(4), img["mime"].split("/")[1])
+                            self.db.execute("INSERT INTO images (session_id, name, mime, data) VALUES (?,?,?,?)", (sess["id"], names[r[col]], img["mime"], img["data"]))
+                self.db.execute("INSERT INTO questions (session_id, section, points, text, a, b, c, d, correct, outcome, explanation, practice, %s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)" % ", ".join(PIC_COLS),
+                                (sess["id"], r["section"], r["points"], r["text"], r["a"], r["b"], r["c"], r["d"], r["correct"], r["outcome"], r["explanation"], r["practice"],
+                                 *[names.get(r[c], "") for c in PIC_COLS]))
+                added += 1
+            self._fit_blueprint(sess)
+            if added:
+                self.audit("host", "library_added", "%d questions" % added)
+            return {"added": added, "skipped": len(set(keys)) - added}
+
     def replace_roster(self, data):
         """Upload the list of students allowed to sit the exam. A file with only the header row removes the list."""
         rows, errors = parse_roster_csv(_decode_csv(data))

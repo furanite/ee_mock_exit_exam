@@ -692,3 +692,13 @@ body.live-open{overflow:hidden}
 .optcur .optimg{max-height:70px;margin:0}
 @media (max-height:760px){ body .opt .optimg{max-height:16vh} }
 @media (min-width:900px){ #qcard .opts:has(.optimg){display:grid;grid-template-columns:1fr 1fr;gap:10px} #qcard .opts:has(.optimg) .optimg{max-height:120px} }
+
+/* ---------- question library ---------- */
+.libtable td{vertical-align:top}
+.libq{min-width:260px;max-width:520px}
+.libq>.small{display:block;margin-top:3px}
+.libtable input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
+.drawer .tablewrap:has(.libtable){flex:none;overflow-x:auto;overflow-y:visible;max-height:none}
+.libtable .chip{white-space:nowrap;font-size:11px;padding:3px 8px}
+.libtable th,.libtable td{padding-left:8px;padding-right:8px}
+.libq{min-width:200px}

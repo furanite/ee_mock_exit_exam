@@ -1116,6 +1116,55 @@ class ExcelBankUpload(Base):
         self.assertEqual(h.get("/api/host/questions")[1]["questions"], [])
 
 
+class QuestionLibrary(Base):
+    def test_library_counts_use_across_sessions_and_copies_questions_back(self):
+        h = self.open_exam(counts=(1, 0, 0), per_level=2, same_set=True)
+        c, state = self.student("202100417")
+        while state["status"] == "active" and state["n"] < state["total"]:
+            _, state, _, _ = step(c, {"n": state["n"], "choice": 0})
+        c.post("/api/student/answer", {"n": state["n"], "choice": 0})
+        c.post("/api/student/submit")
+        h.post("/api/host/close")
+        self.assertEqual(h.post("/api/host/session", {"name": "Second sitting"})[0], 200)
+        lib = h.get("/api/host/library")[1]
+        self.assertEqual((lib["sessions"], lib["editable"]), (2, True))
+        used = [q for q in lib["questions"] if q["answered_by"]]
+        self.assertEqual(len(used), len(SECTIONS))                  # one question per section was sat by one student
+        self.assertTrue(all(q["sessions"] == 1 and q["percent"] in (0.0, 100.0) and q["last_used"] for q in used))
+        self.assertTrue(all(q["in_bank"] for q in lib["questions"]))  # the new session starts with a copy of the bank
+        total = len(lib["questions"])
+        # a different bank replaces it; the old questions stay in the library and can be copied back with their picture
+        row = ["Circuits", 1, "Only in the new bank", "a", "b", "c", "d", "A"]
+        self.assertTrue(h.post("/api/host/bank", raw=make_zip([row], {}, exam_core.CSV_HEADER))[1]["ok"])
+        lib = h.get("/api/host/library")[1]
+        self.assertEqual(len(lib["questions"]), total + 1)
+        self.assertEqual(sum(q["in_bank"] for q in lib["questions"]), 1)
+        keys = [q["key"] for q in used]
+        self.assertEqual(h.post("/api/host/library-add", {"keys": keys + keys[:1]})[1], {"added": len(keys), "skipped": 0})
+        self.assertEqual(h.post("/api/host/library-add", {"keys": keys})[1], {"added": 0, "skipped": len(keys)})
+        self.assertEqual(len(h.get("/api/host/questions")[1]["questions"]), 1 + len(keys))
+        for bad in (None, [], ["x"], ["0" * 23], [1], "abc"):
+            self.assertEqual(h.post("/api/host/library-add", {"keys": bad})[0], 400, bad)
+        self.assertEqual(Client(self.port).get("/api/host/library")[0], 401)
+        h.post("/api/host/open")
+        self.assertEqual(h.post("/api/host/library-add", {"keys": keys})[0], 409)   # locked once the exam is open
+
+    def test_pictures_travel_with_a_library_question(self):
+        h = self.host()
+        head = exam_core.CSV_HEADER + ["image", "image_b"]
+        h.post("/api/host/bank", raw=make_zip([["Circuits", 1, "With pictures", "a", "", "c", "d", "A", "fig.png", "b.png"]], {"fig.png": PNG, "b.png": PNG + b"1"}, head))
+        key = h.get("/api/host/library")[1]["questions"][0]["key"]
+        h.post("/api/host/settings", {"blueprint": [{"section": "Circuits", "counts": [1, 0, 0]}]})
+        h.post("/api/host/open"); h.post("/api/host/close")
+        h.post("/api/host/session", {"name": "Next"})
+        h.post("/api/host/bank", raw=make_zip([["Circuits", 1, "Other", "a", "b", "c", "d", "A"]], {}, exam_core.CSV_HEADER))
+        self.assertEqual(self.exam.db.execute("SELECT COUNT(*) n FROM images WHERE session_id=(SELECT MAX(id) FROM sessions)").fetchone()["n"], 0)
+        self.assertEqual(h.post("/api/host/library-add", {"keys": [key]})[1]["added"], 1)
+        q = [x for x in h.get("/api/host/questions")[1]["questions"] if x["text"] == "With pictures"][0]
+        self.assertTrue(q["image"] and q["option_images"][1])
+        self.assertEqual(h.get("/api/media/%d" % q["option_images"][1])[2], PNG + b"1")
+
+
 class SignInCodesAndAccounts(Base):
     def test_exam_code_shown_by_the_invigilator(self):
         h = self.open_exam()
