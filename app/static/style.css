@@ -712,3 +712,10 @@ body.live-open{overflow:hidden}
 .chip.warnc{background:#FFF1D6;color:#8A5A00}
 body[data-theme=B] .chip.warnc,body[data-theme=I] .chip.warnc{background:#4a3a12;color:#FFD27A}
 .chipbtn{border:0;cursor:pointer;font:inherit;font-weight:700}
+
+/* ---------- product logo (host setting; none by default) ---------- */
+.hdr .product-logo{display:flex;color:var(--hdr-text)}
+.hdr .product-logo[hidden]{display:none}
+.hdr .product-logo svg{width:52px;height:52px}
+@media (max-width:700px){ .hdr .product-logo svg{width:40px;height:40px} }
+@media print{ .hdr .product-logo{display:none} }

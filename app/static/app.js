@@ -74,7 +74,7 @@ const store = { get(k){ try{ return localStorage.getItem(k); }catch(_){ return n
 /* ---------- student: sign-in ---------- */
 let infoPoll = null;
 async function studentBoot(){
-  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); paintVersion(info.version); state.info = info; }catch(_){ applyTheme('A'); state.info = null; }
+  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); applyLogo(info.logo); paintVersion(info.version); state.info = info; }catch(_){ applyTheme('A'); state.info = null; }
   try{ return applyStudent(await api('GET','/api/student/state'), false); }catch(_){}
   renderLogin();
 }
@@ -121,7 +121,7 @@ function renderLogin(){
   </form></section>`;
   loginStatus(); $('#sid').focus();
   clearInterval(infoPoll);
-  infoPoll = setInterval(async () => { if(!$('#loginForm')) return clearInterval(infoPoll); try{ state.info = await api('GET','/api/info'); applyTheme(state.info.theme); }catch(_){ state.info = null; } loginStatus(); }, 5000);
+  infoPoll = setInterval(async () => { if(!$('#loginForm')) return clearInterval(infoPoll); try{ state.info = await api('GET','/api/info'); applyTheme(state.info.theme); applyLogo(state.info.logo); }catch(_){ state.info = null; } loginStatus(); }, 5000);
   let busy = false;
   $('#loginForm').addEventListener('submit', async e => {
     e.preventDefault(); if(busy) return;
@@ -548,7 +548,7 @@ function hostError(x){
   else toast(esc(x.message));
 }
 async function hostBoot(){
-  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); paintVersion(info.version); }catch(_){ applyTheme('A'); }
+  try{ const info = await api('GET','/api/info'); applyTheme(info.theme); applyLogo(info.logo); paintVersion(info.version); }catch(_){ applyTheme('A'); }
   try{ const me = await api('GET','/api/host/me'); if(me.signed_in){ state.csrf = me.csrf; return loadDash(true); } }catch(_){}
   renderHostLogin();
 }
@@ -583,7 +583,7 @@ async function loadDash(animate){
     const ov = await api('GET','/api/host/overview');
     const key = ovKey(ov);
     if(!animate && key === state.ovKey && $('.dash')) return;
-    state.ov = ov; state.ovKey = key; applyTheme(ov.session.theme);
+    state.ov = ov; state.ovKey = key; applyTheme(ov.session.theme); applyLogo(ov.logo);
     renderDash(animate);
     const lb=$('#liveBtn'), ls=$('#liveStrip'); if(lb) lb.onclick=openLive; if(ls){ ls.onclick=openLive; paintStrip(); }
   }catch(x){ hostError(x); }
@@ -1137,6 +1137,7 @@ function openSettings(){
       <label class="field">Time allowed (minutes)<input id="sDur" type="number" min="5" max="600" value="${ses.duration_min}" ${dis}></label>
       <label class="field">Pass mark (%)<input id="sPass" type="number" min="0" max="100" value="${ses.pass_mark}" ${dis}></label>
       <label class="field wide">Look (theme)<select id="sTheme">${THEMES.map(t=>`<option value="${t.id}" ${t.id===ses.theme?'selected':''}>${t.name}</option>`).join('')}</select></label>
+      <label class="field wide">Logo in the header<select id="sLogo"><option value="">No logo</option>${LOGOS.map(l=>`<option value="${l.id}" ${l.id===state.ov.logo?'selected':''}>${esc(l.name)}</option>`).join('')}</select></label>
     </div>
     <label class="field">Moving between questions<select id="sNav" ${dis}>
       <option value="free"${ses.nav_rule==='free'?' selected':''}>Free: back and forward anywhere, answers can change until submitting</option>
@@ -1199,7 +1200,7 @@ function openSettings(){
     say(short?`Filled in ${total} questions. The bank is ${short} short of what the percentages ask for; add questions or adjust the numbers.`:`Filled in ${total} questions. Check the table, then save.`);
   };
   $('#saveSet').onclick=async()=>{
-    const data={theme:$('#sTheme').value, practice_open:$('#sPractice').checked, instant_results:$('#sInstant').checked};
+    const data={theme:$('#sTheme').value, logo:$('#sLogo').value, practice_open:$('#sPractice').checked, instant_results:$('#sInstant').checked};
     if(ses.status==='closed'&&$('#sRelease').value!==ses.release) data.release=$('#sRelease').value;
     if(draft){ data.name=$('#sName').value.trim(); data.duration_min=Math.floor(+$('#sDur').value); data.pass_mark=Math.floor(+$('#sPass').value);
       Object.assign(data,{nav_rule:$('#sNav').value, fullscreen:$('#sFull').checked, same_set:$('#sSame').checked, shuffle_order:$('#sOrder').checked, shuffle:$('#sShuffle').checked, instructions:$('#sInstr').value, formula_text:$('#sFormula').value});

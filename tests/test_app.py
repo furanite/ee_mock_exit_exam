@@ -1165,6 +1165,21 @@ class QuestionLibrary(Base):
         self.assertEqual(h.get("/api/media/%d" % q["option_images"][1])[2], PNG + b"1")
 
 
+class LogoSetting(Base):
+    def test_logo_is_off_by_default_and_the_host_can_choose_one(self):
+        h = self.host()
+        self.assertEqual(Client(self.port).get("/api/info")[1]["logo"], "")
+        for bad in ("Z", "a", 1, None, "<svg>"):
+            self.assertEqual(h.post("/api/host/settings", {"logo": bad})[0], 400, bad)
+        self.assertEqual(h.post("/api/host/settings", {"logo": "H"})[0], 200)
+        self.assertEqual((Client(self.port).get("/api/info")[1]["logo"], h.get("/api/host/overview")[1]["logo"]), ("H", "H"))
+        h.post("/api/host/session", {"name": "Next"})                  # the logo belongs to the Pi, so it stays
+        self.assertEqual(Client(self.port).get("/api/info")[1]["logo"], "H")
+        self.assertEqual(h.post("/api/host/settings", {"logo": ""})[0], 200)
+        self.assertEqual(Client(self.port).get("/api/info")[1]["logo"], "")
+        self.assertEqual(Client(self.port).get("/logos.js")[0], 200)
+
+
 class ClockAndHealth(Base):
     def test_health_report(self):
         h = self.host()

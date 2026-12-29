@@ -20,6 +20,7 @@ from xml.etree import ElementTree
 
 POINT_LEVELS = (1, 2, 4)
 THEMES = ("A", "B", "C", "E", "F", "G", "H", "I", "J")
+LOGOS = ("", "A", "C", "D", "E", "G", "H", "O", "R")      # the product logo in the header; "" = none (the default)
 CSV_HEADER = ["section", "points", "question", "option_a", "option_b", "option_c", "option_d", "correct"]
 VERSION = "1.5.0"   # shown on every screen; describe each change in CHANGELOG.md
 CSV_OPTIONAL = ["image", "outcome", "explanation", "practice", "image_a", "image_b", "image_c", "image_d", "explanation_image"]
@@ -1018,6 +1019,10 @@ class Exam:
                 if data["theme"] not in THEMES:
                     raise ExamError("Unknown theme.")
                 self.db.execute("UPDATE sessions SET theme=? WHERE id=?", (data["theme"], sess["id"]))
+            if "logo" in data:               # belongs to this Pi, not to one session
+                if data["logo"] not in LOGOS:
+                    raise ExamError("Unknown logo.")
+                self.set_meta("logo", data["logo"])
             if "release" in data:
                 if data["release"] not in RELEASE_LEVELS:
                     raise ExamError("Unknown results setting.")
@@ -1200,7 +1205,7 @@ class Exam:
         with self.lock:
             sess = self.session()
             released = self.db.execute("SELECT 1 FROM sessions WHERE release<>'none' LIMIT 1").fetchone()
-            return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "duration_min": sess["duration_min"],
+            return {"session": sess["name"], "status": sess["status"], "theme": sess["theme"], "logo": self.get_meta("logo") or "", "duration_min": sess["duration_min"],
                     "questions": sum(sum(b["counts"]) for b in self._blueprint(sess)), "instructions": sess["instructions"],
                     "practice": self._practice_available(sess), "results": bool(released), "version": VERSION,
                     "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"]), "exam_code": bool(sess["access_code"]),
@@ -1703,7 +1708,7 @@ class Exam:
                  "average_seconds": int(statistics.mean(times)) if times else None, "histogram": hist}
         blueprint = self._blueprint(sess)
         practice = [{"section": r["section"], "count": r["n"]} for r in self.db.execute("SELECT section, COUNT(*) n FROM questions WHERE session_id=? AND practice=1 GROUP BY section ORDER BY MIN(id)", (sess["id"],))]
-        return {"session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
+        return {"logo": self.get_meta("logo") or "", "session": {"id": sess["id"], "name": sess["name"], "status": sess["status"], "duration_min": sess["duration_min"], "pass_mark": sess["pass_mark"], "theme": sess["theme"], "created_at": sess["created_at"],
                             "shuffle": bool(sess["shuffle"]), "same_set": bool(sess["same_set"]), "instant_results": bool(sess["instant_results"]), "shuffle_order": bool(sess["shuffle_order"]), "instructions": sess["instructions"], "formula_text": sess["formula_text"], "formula_image": self._image_id(sess["id"], FORMULA_IMAGE),
                             "release": sess["release"], "practice_open": bool(sess["practice_open"]), "paused": bool(sess["paused_at"]),
                             "nav_rule": sess["nav_rule"], "fullscreen": bool(sess["fullscreen"]), "access_code": sess["access_code"]},
