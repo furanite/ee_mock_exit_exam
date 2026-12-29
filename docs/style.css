@@ -602,3 +602,12 @@ body.live-open{overflow:hidden}
 .live-feed li.a-submitted{border-left-color:var(--st-done)}
 .live-feed li time{font:500 11px var(--mono);color:var(--muted);display:block}
 @media (max-width:980px){.live-cols{grid-template-columns:1fr}.live-feed{position:static}#liveWrap{padding:14px 14px 50px}}
+/* guided tour */
+#tourWrap{position:fixed;inset:0;z-index:60}
+.tour-block{position:absolute;inset:0}
+.tour-hole{position:fixed;border-radius:14px;box-shadow:0 0 0 9999px rgba(5,10,20,.62),0 0 0 3px var(--accent);transition:left .3s,top .3s,width .3s,height .3s;pointer-events:none}
+.tour-card{position:fixed;width:min(400px,calc(100% - 24px));padding:20px 22px;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.4);transition:left .3s,top .3s;animation:fadeIn .3s both}
+.tour-card h2{margin:0;font:700 21px/1.2 var(--display)}.tour-card p{margin:0;font-size:15px;line-height:1.5;color:var(--text)}
+.tour-n{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent-text,var(--muted))}
+.tour-btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}.tour-btns .sp{flex:1}.tour-btns .btn{min-height:42px;padding:8px 14px;font-size:14px}
+@media (prefers-reduced-motion:reduce){.tour-hole,.tour-card{transition:none;animation:none}}

@@ -1,6 +1,6 @@
 'use strict';
 /* ---------- themes ---------- */
-const VERSION = '1.5.0'; // shown in the header; describe each change in CHANGELOG.md
+const VERSION = '1.6.0'; // shown in the header; describe each change in CHANGELOG.md
 const THEMES = [
   {id:'A', name:'Campus Classic', meta:'strip', calc:'dock', opts:'list'},
   {id:'B', name:'Night Console',  meta:'strip', calc:'dock', opts:'grid', side:'rail', banner:'light'},
@@ -995,6 +995,70 @@ function openSettings(){
   $('#saveSet').onclick=()=>{const b=read(); if(!b.flat().some(n=>n>0)){toast('Choose at least one question.');return;} BP=b; keepBank(); closeDrawer(); toast(`${ic('check')} Saved: ${b.flat().reduce((a,c)=>a+c,0)} questions per student, drawn at random from ${BANK.length}.`);};
 }
 
+/* ---------- guided tour: offered on the first visit, and from "Take the tour" in the demo controls at any time ---------- */
+const TOUR = [
+  {t:'Welcome to the demo', x:'This is a working preview of the Mock Exit Exam that runs on the department\'s Raspberry Pi. The students and scores here are made up, and nothing you do is sent anywhere. The tour takes about a minute.'},
+  {el:'#themeChips', t:'Nine looks', x:'Pick any of the nine designs. The whole app changes at once, and the host chooses one for the real exam.', go:()=>{}},
+  {el:'#logoChips', t:'A logo for the exam', x:'Try the logo options, or none. The chosen one sits beside the department name in the header.'},
+  {el:'#vStudent', pad:'#vHost', t:'Two sides: student and host', x:'Student is what a student sees in the lab. Host is the department\'s screen, behind a password.', go:()=>{ if(state.view!=='student'||state.screen!=='login'){ state.preview=false; state.screen='login'; clearInterval(tick); setView('student'); } }},
+  {el:'#sid', t:'Students sign in with their ID', x:'One question at a time, a timer, an on-screen calculator, and free movement back and forward until they submit. You can sit the sample exam yourself after the tour.', go:()=>{ if(state.view!=='student'||state.screen!=='login'){ state.screen='login'; setView('student'); } }},
+  {el:'.kpis', t:'The host dashboard', x:'Average score, pass rate, the score spread and each section at a glance. Every student\'s attempt opens from the table below as a read-only record.', go:()=>{ state.hostIn=true; if(state.view!=='host') setView('host'); else render(); }},
+  {el:'#bankBtn', pad:'#builderBtn', t:'The question bank', x:'Upload the questions as a CSV file, or a ZIP with pictures. No file yet? The bank builder lets you write questions on screen with a live preview, then download the file for the Raspberry Pi.'},
+  {el:'#settingsBtn', t:'Exam settings', x:'Choose how many 1, 2 and 4 point questions each section has. When the bank holds more, the questions are picked at random.'},
+  {el:'#previewBtn', t:'View as student', x:'Sit the exam exactly as a student would, without recording anything.'},
+  {el:'#qualityBtn', t:'Question by question', x:'See how each question performed: who chose which option, with filters by section and by points, and flags for questions that may need a second look.'},
+  {el:'#liveBtn', t:'Live monitoring', x:'Watch every student during the exam: who is writing, away from the window, stuck or disconnected, with alerts as they happen.'},
+  {el:'#xlBtn', pad:'#dlBtn', t:'Results to keep', x:'Download a sample of what the department receives after a session: the Excel report with charts, and a ZIP with every attempt and metric.'},
+  {t:'That is the tour', x:'Explore freely from here. "Copy link to this view" shares exactly what you are looking at, and "Take the tour" starts this again.'}
+];
+let tourAt = -1, tourBack = null;
+function tourBox(){ const s = TOUR[tourAt], a = s.el && $(s.el), b = s.pad && $(s.pad); if(!a) return null;
+  const r = a.getBoundingClientRect(), q = b ? b.getBoundingClientRect() : r;
+  const x0 = Math.min(r.left, q.left) - 8, y0 = Math.min(r.top, q.top) - 8, x1 = Math.max(r.right, q.right) + 8, y1 = Math.max(r.bottom, q.bottom) + 8;
+  return {left:Math.max(4, x0), top:Math.max(4, y0), width:Math.min(innerWidth - 4, x1) - Math.max(4, x0), height:Math.min(innerHeight - 4, y1) - Math.max(4, y0)}; }
+function tourPlace(){
+  const w = $('#tourWrap'); if(!w) return;
+  const hole = $('.tour-hole', w), card = $('.tour-card', w), b = tourBox();
+  if(!b){ hole.style.cssText = 'left:50%;top:50%;width:0;height:0'; card.style.left = Math.max(12, (innerWidth - card.offsetWidth)/2) + 'px'; card.style.top = Math.max(12, (innerHeight - card.offsetHeight)/2) + 'px'; return; }
+  hole.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
+  const ch = card.offsetHeight, cw = card.offsetWidth, below = b.top + b.height + 14, above = b.top - ch - 14;
+  if(below + ch > innerHeight - 12 && above < 12){ // a tall target: put the card beside it
+    const right = b.left + b.width + 14, left = b.left - cw - 14, side = right + cw <= innerWidth - 12 ? right : left >= 12 ? left : null;
+    if(side !== null){ card.style.left = side + 'px'; card.style.top = Math.max(12, Math.min(innerHeight - ch - 12, b.top + b.height/2 - ch/2)) + 'px'; return; } }
+  const top = below + ch <= innerHeight - 12 ? below : above >= 12 ? above : Math.max(12, innerHeight - ch - 12);
+  card.style.top = top + 'px'; card.style.left = Math.max(12, Math.min(innerWidth - cw - 12, b.left + b.width/2 - cw/2)) + 'px';
+}
+function tourShow(i){
+  tourAt = i; const s = TOUR[i], w = $('#tourWrap'); if(!w) return;
+  closeDrawer(true); if($('#liveWrap')) closeLive(); const m = $('#modalWrap'); if(m) m.remove();
+  if(s.go) s.go(); else if(s.el && !$(s.el)){ state.hostIn = true; setView('host'); }
+  const el = s.el && $(s.el); if(el) el.scrollIntoView({block:'center', behavior:'auto'}); else window.scrollTo(0, 0);
+  $('.tour-card', w).innerHTML = `<span class="tour-n">${i ? `Step ${i} of ${TOUR.length - 1}` : 'Guided tour'}</span><h2 id="tourT">${esc(s.t)}</h2><p id="tourX">${esc(s.x)}</p>
+    <div class="tour-btns">${i < TOUR.length - 1 ? `<button type="button" class="btn ghost" data-tour="end">${i ? 'End the tour' : 'Skip the tour'}</button>` : ''}<span class="sp"></span>${i ? `<button type="button" class="btn ghost" data-tour="back">${ic('arrow','flip')} Back</button>` : ''}<button type="button" class="btn" data-tour="next">${i === 0 ? 'Start the tour' : i === TOUR.length - 1 ? 'Finish' : 'Next'} ${i < TOUR.length - 1 ? ic('arrow','arrow') : ic('check')}</button></div>`;
+  tourPlace(); requestAnimationFrame(tourPlace); $('[data-tour=next]', w).focus({preventScroll:true});
+}
+function startTour(){
+  if($('#tourWrap')) return;
+  if(state.view === 'student' && state.screen === 'exam' && !state.preview){ toast('Finish or leave the exam first, then take the tour.'); return; }
+  tourBack = document.activeElement;
+  const w = document.createElement('div'); w.id = 'tourWrap';
+  w.innerHTML = `<div class="tour-block"></div><div class="tour-hole"></div><div class="tour-card card" role="dialog" aria-modal="true" aria-labelledby="tourT" aria-describedby="tourX"></div>`;
+  document.body.appendChild(w);
+  w.addEventListener('click', e => { const b = e.target.closest('[data-tour]'); if(!b) return;
+    if(b.dataset.tour === 'end' || (b.dataset.tour === 'next' && tourAt === TOUR.length - 1)) return endTour();
+    tourShow(tourAt + (b.dataset.tour === 'back' ? -1 : 1)); });
+  w.addEventListener('keydown', e => {
+    if(e.key === 'Escape'){ e.stopPropagation(); return endTour(); }
+    if(e.key === 'ArrowRight' && tourAt < TOUR.length - 1){ e.preventDefault(); return tourShow(tourAt + 1); }
+    if(e.key === 'ArrowLeft' && tourAt > 0){ e.preventDefault(); return tourShow(tourAt - 1); }
+    if(e.key === 'Tab'){ const f = $$('button', w), first = f[0], last = f[f.length - 1]; // keep the keyboard inside the tour card
+      if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); } else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); } } });
+  tourShow(0);
+}
+function endTour(){ const w = $('#tourWrap'); if(!w) return; w.remove(); tourAt = -1; try{ localStorage.setItem('demoTourSeen', '1'); }catch(_){} const b = $('#tourBtn'); (b || tourBack || document.body).focus && (b || tourBack).focus(); }
+window.addEventListener('resize', tourPlace); window.addEventListener('scroll', tourPlace, true);
+$('#tourBtn').onclick = startTour;
+
 /* ---------- boot (keeps the chosen theme and view across a page update) ---------- */
 function initBank(){ // built-in bank = the seven starter questions plus the sample file, so the random draw has something to choose from
   const extra=checkBank(CSV_SAMPLE);
@@ -1007,5 +1071,9 @@ function start(d){ const ve=document.getElementById('ver'); if(ve) ve.textConten
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
 if(hot&&hot.ready) hot.ready(start); else start({});
+function offerTour(){ let seen = true; try{ seen = !!localStorage.getItem('demoTourSeen'); }catch(_){}
+  if(seen || linkParams().show || document.documentElement.classList.contains('gate-locked')) return; startTour(); }
+if(document.documentElement.classList.contains('gate-locked')) new MutationObserver((_, o) => { if(!document.documentElement.classList.contains('gate-locked')){ o.disconnect(); setTimeout(offerTour, 400); } }).observe(document.documentElement, {attributes:true, attributeFilter:['class']});
+else setTimeout(offerTour, 600);
 // bring back a bank uploaded earlier in this browser (never while someone is in the middle of the exam)
 restoreBank().then(ok=>{ if(ok&&!(state.view==='student'&&state.screen!=='login')){ render(); toast(`${ic('check')} Using the ${BANK.length} questions uploaded earlier${kept?` from ${esc(kept.name)}`:''}. The host can remove them on the Question bank screen.`); } });

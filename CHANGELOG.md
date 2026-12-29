@@ -2,10 +2,8 @@
 
 The version number is shown under the author's name.
 
-## 1.5.0 (25 December 2026)
-- The header says "Author" instead of "Made by", and shows the version number.
-- Allowed students: the host can limit sign-in to a list of student IDs.
-- Pictures in answer options: the bank columns image_a to image_d are read and shown. The explanation_image column is accepted.
+## 1.6.0 (29 December 2026)
+- Guided tour: offered on the first visit and from "Take the tour" in the demo controls. Thirteen short steps point at the themes, the two views, the question bank, the settings, question quality, live monitoring and the downloads. It works with the keyboard and can be skipped.
 - Sample downloads on the host dashboard: the Excel report and the full export ZIP, made by the Raspberry Pi version from a made-up session of 32 pretend students. A 40-question sample CSV with formulas is on the Question bank screen.
 - Live monitoring is now inside the host dashboard and is the same screen as on the Raspberry Pi, driven by pretend students. The separate mockup page now leads there, and a link with #view=host&show=live opens it directly.
 - Question bank builder on the host screen: write questions on screen with a live preview (formulas and an optional picture), edit or delete them, use them in the demo, or download them as a CSV (or a ZIP when there are pictures) that the Raspberry Pi version also reads.
@@ -13,6 +11,11 @@ The version number is shown under the author's name.
 - Direct links: the address now carries the theme, logo and view (for example #theme=H&logo=C&view=host), and "Copy link to this view" in the demo controls copies it.
 - Formulas: text between $...$ in a question or an option is drawn as mathematics, as in the Pi version (KaTeX, bundled).
 - Fonts are now part of the demo itself, so it looks the same with no internet and nothing is requested from Google.
+
+## 1.5.0 (25 December 2026)
+- The header says "Author" instead of "Made by", and shows the version number.
+- Allowed students: the host can limit sign-in to a list of student IDs.
+- Pictures in answer options: the bank columns image_a to image_d are read and shown. The explanation_image column is accepted.
 - The question extractor (Word and PDF papers to a question bank) is linked from the Question bank screen.
 
 ## 1.4.0 (24 December 2026)
