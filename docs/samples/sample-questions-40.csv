@@ -1,0 +1,41 @@
+section,points,question,option_a,option_b,option_c,option_d,correct,outcome
+Circuits,1,A 4 Ω resistor and a 12 Ω resistor are connected in series. What is the equivalent resistance?,8 Ω,48 Ω,3 Ω,16 Ω,D,Circuit analysis
+Circuits,1,A 6 Ω resistor and a 3 Ω resistor are connected in series. What is the equivalent resistance?,9 Ω,18 Ω,3 Ω,2 Ω,A,Circuit analysis
+Circuits,1,A 10 Ω resistor and a 15 Ω resistor are connected in series. What is the equivalent resistance?,25 Ω,6 Ω,5 Ω,150 Ω,A,Circuit analysis
+Circuits,1,A 20 Ω resistor and a 30 Ω resistor are connected in series. What is the equivalent resistance?,600 Ω,10 Ω,50 Ω,12 Ω,C,Circuit analysis
+Circuits,2,"A 12 V source feeds $R_1 = 4\,\Omega$ in series with $R_2 = 8\,\Omega$. What is the voltage across $R_2$?",12 V,1 V,4 V,8 V,D,Circuit analysis
+Circuits,2,"A 24 V source feeds $R_1 = 6\,\Omega$ in series with $R_2 = 18\,\Omega$. What is the voltage across $R_2$?",24 V,6 V,18 V,1 V,C,Circuit analysis
+Circuits,2,"A 9 V source feeds $R_1 = 3\,\Omega$ in series with $R_2 = 6\,\Omega$. What is the voltage across $R_2$?",1 V,3 V,6 V,9 V,C,Circuit analysis
+Circuits,4,"A series RLC circuit has $R = 10\,\Omega$, $L = 20\,\text{mH}$ and $C = 50\,\mu\text{F}$. What is its resonant frequency?",159 Hz,318 Hz,1000 Hz,50 Hz,A,AC circuits
+Electronics,1,"An ideal inverting amplifier has $R_f = 100\,\text{k}\Omega$ and $R_{in} = 10\,\text{k}\Omega$. What is its voltage gain?",+10,−10,−0.1,+11,B,Amplifiers
+Electronics,1,"An ideal inverting amplifier has $R_f = 47\,\text{k}\Omega$ and $R_{in} = 4.7\,\text{k}\Omega$. What is its voltage gain?",+11,+10,−10,−0.1,C,Amplifiers
+Electronics,1,"An ideal inverting amplifier has $R_f = 220\,\text{k}\Omega$ and $R_{in} = 22\,\text{k}\Omega$. What is its voltage gain?",+11,−10,+10,−0.1,B,Amplifiers
+Electronics,1,"An ideal inverting amplifier has $R_f = 150\,\text{k}\Omega$ and $R_{in} = 30\,\text{k}\Omega$. What is its voltage gain?",+6,+5,−5,−0.2,C,Amplifiers
+Electronics,2,A BJT in the active region has $\beta = 100$ and a base current of 20 µA. What is the collector current?,2 mA,200 mA,200 nA,20.2 mA,A,Transistors
+Electronics,2,A BJT in the active region has $\beta = 150$ and a base current of 10 µA. What is the collector current?,150 mA,15.1 mA,66.67 nA,1.5 mA,D,Transistors
+Electronics,2,A BJT in the active region has $\beta = 80$ and a base current of 50 µA. What is the collector current?,400 mA,40.5 mA,625 nA,4 mA,D,Transistors
+Electronics,4,"A full-wave bridge rectifier is fed from a 12 V RMS secondary. Using 0.7 V per conducting diode, what is the peak output voltage?",15.6 V,17 V,16.3 V,10.6 V,A,Diode circuits
+Signals and Systems,1,A signal contains frequencies up to 4 kHz. What is the minimum sampling rate that avoids aliasing?,8 kHz,4 kHz,2 kHz,16 kHz,A,Sampling
+Signals and Systems,1,A signal contains frequencies up to 10 kHz. What is the minimum sampling rate that avoids aliasing?,10 kHz,40 kHz,5 kHz,20 kHz,D,Sampling
+Signals and Systems,1,A signal contains frequencies up to 20 kHz. What is the minimum sampling rate that avoids aliasing?,80 kHz,10 kHz,40 kHz,20 kHz,C,Sampling
+Signals and Systems,1,A signal contains frequencies up to 3.4 kHz. What is the minimum sampling rate that avoids aliasing?,1.7 kHz,6.8 kHz,3.4 kHz,13.6 kHz,B,Sampling
+Signals and Systems,2,What is the Laplace transform of $e^{-2t}u(t)$?,$\dfrac{1}{s-2}$,$\dfrac{2}{s}$,$\dfrac{1}{s+2}$,$\dfrac{s}{s+2}$,C,Transforms
+Signals and Systems,2,What is the Laplace transform of $e^{-5t}u(t)$?,$\dfrac{1}{s+5}$,$\dfrac{1}{s-5}$,$\dfrac{5}{s}$,$\dfrac{s}{s+5}$,A,Transforms
+Signals and Systems,2,What is the Laplace transform of $e^{-10t}u(t)$?,$\dfrac{1}{s+10}$,$\dfrac{1}{s-10}$,$\dfrac{s}{s+10}$,$\dfrac{10}{s}$,A,Transforms
+Signals and Systems,4,A system has the transfer function $H(s) = \dfrac{10}{s^2 + 2s + 10}$. What is its damping ratio?,0.316,0.1,1,0.632,A,System response
+Electromagnetics,1,Which is the SI unit of magnetic flux density?,Henry,Tesla,Weber,Ampere per metre,B,Fields
+Electromagnetics,1,Which is the SI unit of electric field strength?,Tesla,Volt per metre,Coulomb,Farad,B,Fields
+Electromagnetics,1,Which is the SI unit of magnetic flux?,Henry,Tesla,Ohm,Weber,D,Fields
+Electromagnetics,1,Which is the SI unit of permittivity?,Volt per metre,Farad per metre,Henry per metre,Siemens,B,Fields
+Electromagnetics,2,What is the free-space wavelength of a 100 MHz wave?,3 m,0.33 m,0.3 m,30 m,A,Waves
+Electromagnetics,2,What is the free-space wavelength of a 150 MHz wave?,2 m,0.5 m,20 m,0.2 m,A,Waves
+Electromagnetics,2,What is the free-space wavelength of a 900 MHz wave?,3 m,0.33 m,3.33 m,0.03 m,B,Waves
+Electromagnetics,4,"A lossless line with $Z_0 = 50\,\Omega$ is terminated in $Z_L = 100\,\Omega$. What is the magnitude of the reflection coefficient?",0.333,0.667,0.5,2,A,Transmission lines
+Digital Systems,1,What is the decimal number 13 in binary?,1000,1011,1110,1101,D,Number systems
+Digital Systems,1,What is the decimal number 22 in binary?,10100,10111,10110,10011,C,Number systems
+Digital Systems,1,What is the decimal number 37 in binary?,100011,100110,100101,100000,C,Number systems
+Digital Systems,1,What is the decimal number 45 in binary?,101011,101101,101110,101000,B,Number systems
+Digital Systems,2,How many select lines does a 16-input multiplexer need?,4,15,5,16,A,Combinational logic
+Digital Systems,2,How many select lines does a 32-input multiplexer need?,6,5,31,32,B,Combinational logic
+Digital Systems,2,How many select lines does a 64-input multiplexer need?,7,64,63,6,D,Combinational logic
+Digital Systems,4,What is the 8-bit two's complement representation of −37?,1010 0101,0010 0101,1101 1010,1101 1011,D,Number systems

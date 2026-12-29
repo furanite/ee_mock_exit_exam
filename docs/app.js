@@ -421,7 +421,8 @@ function renderDash(){
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn ghost" id="qualityBtn">${ic('target')} Question quality</button>
     <button class="btn ghost" id="liveBtn">${ic('users')} Live monitoring</button>
-    <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
+    <a class="btn ghost" id="xlBtn" href="samples/sample-results.xlsx" download style="text-decoration:none">${ic('download')} Excel report (sample)</a>
+    <a class="btn" id="dlBtn" href="samples/sample-session-export.zip" download style="text-decoration:none">${ic('download')} Download all results (sample ZIP)</a></div>
   <div class="kpis">
     ${kpi(0,'target','Average score',s.avg,`Median ${s.median}%`,1)}
     ${kpi(1,'trophy','Pass rate',s.passPct,`${s.pass} of ${s.done} at 60% or above`)}
@@ -451,7 +452,8 @@ function renderDash(){
       <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
   </section>`;
   $('#builderBtn').onclick=openBuilder; $('#liveBtn').onclick=openLive;
-  $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
+  $('#dlBtn').onclick=()=>toast(`${ic('download')} This is a real export made by the Raspberry Pi version from a made-up session of 32 pretend students: a folder with the Excel report, the metric files and every attempt, zipped.`);
+  $('#xlBtn').onclick=()=>toast(`${ic('download')} This is the Excel workbook the Raspberry Pi version makes after a session, with its dashboard and charts. The data is made up.`);
   $('#bankBtn').onclick=openBank; $('#allowBtn').onclick=openAllowed; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
   $('#qualityBtn').onclick=openQuality; $('#qualityAll').onclick=openQuality;
@@ -735,7 +737,8 @@ function openBank(){
     <div><h3 class="h3">2. Upload it</h3>
       <label class="drop" id="drop"><input type="file" id="bankFile" accept=".csv,.zip,text/csv,application/zip">${ic('upload')}<span><strong>Choose a CSV file, or a ZIP with pictures,</strong> or drop it here</span></label>
       <button class="linkbtn" id="useSample">${ic('bolt')} Try it with a sample file that has pictures</button>
-      <a class="linkbtn" href="samples/sample-bank.zip" download>${ic('download')} Download the sample ZIP</a></div>
+      <a class="linkbtn" href="samples/sample-bank.zip" download>${ic('download')} Download the sample ZIP</a>
+      <a class="linkbtn" href="samples/sample-questions-40.csv" download>${ic('download')} Download a 40-question sample CSV with formulas</a></div>
     <div id="bankOut" aria-live="polite"></div></aside>`;
   document.body.appendChild(wrap);
   $('#tpl').textContent=CSV_HEAD+'\nCircuits,2,"Question text",Option A,Option B,Option C,Option D,B';

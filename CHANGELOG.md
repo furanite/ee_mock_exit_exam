@@ -6,6 +6,7 @@ The version number is shown under the author's name.
 - The header says "Author" instead of "Made by", and shows the version number.
 - Allowed students: the host can limit sign-in to a list of student IDs.
 - Pictures in answer options: the bank columns image_a to image_d are read and shown. The explanation_image column is accepted.
+- Sample downloads on the host dashboard: the Excel report and the full export ZIP, made by the Raspberry Pi version from a made-up session of 32 pretend students. A 40-question sample CSV with formulas is on the Question bank screen.
 - Live monitoring is now inside the host dashboard and is the same screen as on the Raspberry Pi, driven by pretend students. The separate mockup page now leads there, and a link with #view=host&show=live opens it directly.
 - Question bank builder on the host screen: write questions on screen with a live preview (formulas and an optional picture), edit or delete them, use them in the demo, or download them as a CSV (or a ZIP when there are pictures) that the Raspberry Pi version also reads.
 - An uploaded question bank, with its pictures and the exam settings, is kept in the browser, so reloading the page no longer loses it. The Question bank screen says so and has a button to remove it.
