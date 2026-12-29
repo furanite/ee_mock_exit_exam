@@ -185,7 +185,7 @@ function paintQuestion(animate){
   const q=EQ[state.qi], card=$('#qcard'), mine=state.answers[state.qi]; if(!card) return;
   const fill=()=>{
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span><span class="sp"></span>
-      <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button></div>
+      <button type="button" class="tool navtool" data-act="nav">${ic('one')} <span class="lbl">Questions</span><span class="sr-only"> answered </span> <b data-b="count"></b></button></div>
     <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${rich(q.t)}</h1>${figure(q)}
     <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}${optPic(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     <div class="qfoot"><button class="btn ghost" data-act="prev">${ic('arrow','flip')} Previous</button>
@@ -227,7 +227,7 @@ function askSubmit(){
     <p class="muted">${left?`You have answered ${done} of ${EQ.length} questions. ${left} ${left===1?'question is':'questions are'} still unanswered and will score zero. `:`You have answered all ${EQ.length} questions. `}After you submit you cannot change anything.</p>
     <div class="btnrow"><button type="button" class="btn ghost" id="mNo">Cancel</button><button class="btn" type="submit">Submit exam</button></div></form>`;
   document.body.appendChild(w); $('#mNo',w).focus();
-  const close=()=>w.remove();
+  const close=()=>{ w.remove(); refocus(); };
   $('#mNo',w).onclick=close; $('.scrim',w).onclick=close;
   w.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
   $('form',w).addEventListener('submit',e=>{e.preventDefault(); close(); finish();});
@@ -356,7 +356,7 @@ function buildCalc(){
   const el=$('#calc'); if(!el) return;
   el.innerHTML=`<div class="calc-head"><span>${ic('calc')} Calculator</span><button data-act="calc" aria-label="Hide calculator">Hide</button></div>
   <div class="disp" aria-live="polite"><div class="expr"><bdi id="cexpr"></bdi></div><div class="res" id="cres">0</div></div>
-  <div class="keys">${KEYS.map(([l,c,v])=>`<button type="button" class="${c}" data-k="${v}"${v==='deg'?' id="degKey" aria-label="Angle unit"':''}>${l}</button>`).join('')}</div>`;
+  <div class="keys">${KEYS.map(([l,c,v])=>`<button type="button" class="${c}" data-k="${v}"${v==='deg'?' id="degKey" title="Angle unit. Press to switch between degrees and radians."':''}>${l}</button>`).join('')}</div>`;
   el.addEventListener('click',e=>{const b=e.target.closest('[data-k]'); if(b) calcKey(b.dataset.k);});
   el.addEventListener('keydown',e=>{
     const map={'*':'×','/':'÷','-':'−','Enter':'eq','=':'eq','Backspace':'del','Escape':'ac'};
@@ -537,7 +537,7 @@ function openDrawer(st){
   $('#dDl').onclick=()=>toast(`${ic('download')} The real app saves this attempt as a file in the results folder.`);
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
 }
-function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduce.matches){w.remove();return;} $('.drawer',w).classList.add('closing'); $('.scrim',w).style.opacity='0'; $('.scrim',w).style.transition='opacity .25s'; setTimeout(()=>w.remove(),250);}
+function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduce.matches){w.remove();refocus();return;} w.id='drawerGone'; $('.drawer',w).classList.add('closing'); $('.scrim',w).style.opacity='0'; $('.scrim',w).style.transition='opacity .25s'; setTimeout(()=>{w.remove();refocus();},250);}
 let toastT; function toast(html){$$('.toast').forEach(t=>t.remove()); const t=document.createElement('div'); t.className='toast'; t.setAttribute('role','status'); t.innerHTML=html; document.body.appendChild(t); clearTimeout(toastT); toastT=setTimeout(()=>t.remove(),4200);}
 
 
@@ -834,7 +834,7 @@ function openLive(){
   w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="sp"></span><span class="chip pts">Demo: pretend students, and the clock runs five times faster</span><span class="chip neutral">${ic('lock')} Read-only</span></div>
     <div class="live-kpis" id="liveKpis"></div>
     <div class="live-cols"><div><div class="live-bar"><div class="live-filters" id="liveFilters" role="group" aria-label="Show"></div></div><div class="live-grid" id="liveGrid"></div></div>
-      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed"></ol></aside></div>`;
+      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed" tabindex="0" aria-label="Alerts, newest first"></ol></aside></div>`;
   document.body.appendChild(w); document.body.classList.add('live-open');
   window.scrollTo(0,0); liveFit(); // the demo controls stay visible above it, so the theme can be changed while watching
   $('#liveBack', w).onclick = closeLive; $('#liveBack', w).focus();
@@ -860,7 +860,7 @@ function paintLive(){
   $('#liveFilters').innerHTML = filters.map(([k,l,n]) => `<button type="button" data-lf="${k}" aria-pressed="${liveFilter===k}">${l} <b>${n}</b></button>`).join('');
   const show = all.filter(x => liveFilter === 'all' || (liveFilter === 'need' ? need(x) : x.state === liveFilter));
   $('#liveGrid').innerHTML = show.map(x => { const L = LIVE[x.state], done = x.state === 'submitted';
-    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}" aria-label="Student ${esc(x.student_id)}, ${L[0]}">
+    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}">
       <span class="lrow"><span class="lsid">${esc(x.student_id)}</span><span class="ldot" title="${L[0]}"></span></span>
       <span class="lq">${done ? `Submitted · ${x.answered} of ${x.total} answered` : `<b>Question ${x.question} of ${x.total}</b> · ${esc(x.section)}`}</span>
       <span class="lbar"><i style="width:${x.total ? x.answered/x.total*100 : 0}%"></i></span>
@@ -1000,6 +1000,18 @@ function openSettings(){
   $('#useAll').onclick=()=>{ES.forEach((_,s)=>[0,1,2].forEach(k=>{const e=$(`input[data-s="${s}"][data-k="${k}"]`,wrap);e.value=e.max;}));paint();};
   $('#saveSet').onclick=()=>{const b=read(); if(!b.flat().some(n=>n>0)){toast('Choose at least one question.');return;} BP=b; keepBank(); closeDrawer(); toast(`${ic('check')} Saved: ${b.flat().reduce((a,c)=>a+c,0)} questions per student, drawn at random from ${BANK.length}.`);};
 }
+
+
+/* ---------- keyboard: focus stays inside the open dialog, drawer or full-screen layer, and returns when it closes ---------- */
+const LAYERS=['#tourWrap','#modalWrap','#drawerWrap','#liveWrap'];
+const focusables=w=>[...w.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])')].filter(e=>e.getClientRects().length);
+let lastFocus={el:null,id:''};
+document.addEventListener('focusin',e=>{ if(e.target.closest&&!LAYERS.some(s=>e.target.closest(s))) lastFocus={el:e.target,id:e.target.id}; });
+document.addEventListener('keydown',e=>{ if(e.key!=='Tab') return; const w=LAYERS.map(s=>document.querySelector(s)).find(Boolean); if(!w) return;
+  const f=focusables(w); if(!f.length) return; const first=f[0], last=f[f.length-1], a=document.activeElement;
+  if(!w.contains(a)){ e.preventDefault(); first.focus(); } else if(e.shiftKey&&a===first){ e.preventDefault(); last.focus(); } else if(!e.shiftKey&&a===last){ e.preventDefault(); first.focus(); } });
+function refocus(wait){ const go=()=>{ if(LAYERS.some(s=>document.querySelector(s))) return; const a=document.activeElement; if(a&&a!==document.body&&document.contains(a)) return;
+  const e=lastFocus.el&&document.contains(lastFocus.el)?lastFocus.el:lastFocus.id&&document.getElementById(lastFocus.id); if(e) e.focus({preventScroll:true}); }; go(); setTimeout(go, wait||30); }
 
 /* ---------- guided tour: offered on the first visit, and from "Take the tour" in the demo controls at any time ---------- */
 const TOUR = [

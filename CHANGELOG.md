@@ -3,6 +3,7 @@
 The version number is shown under the author's name.
 
 ## 1.6.0 (29 December 2026)
+- Accessibility: every screen in all nine themes passes the automatic WCAG 2.1 A and AA checks (axe). Fixed: two texts that were too faint, seven controls whose spoken name did not include the words shown on them, a scrolling alert list that the keyboard could not reach, a solid focus ring on every text box, focus that stays inside an open dialog or drawer, and focus that returns to the button that opened it. A whole exam can be sat with the keyboard alone. Not yet tried with a screen reader.
 - Automatic checks: 15 browser checks of the demo (tests/demo.test.js) run on GitHub after every change, in Chromium, Firefox and WebKit.
 - The bank reader now agrees with the Raspberry Pi version on 26 shared cases (tests/bank-cases.json). Two differences were fixed: points written as 1.0 are refused, and a file with only a header row is reported.
 - Guided tour: offered on the first visit and from "Take the tour" in the demo controls. Thirteen short steps point at the themes, the two views, the question bank, the settings, question quality, live monitoring and the downloads. It works with the keyboard and can be skipped.
