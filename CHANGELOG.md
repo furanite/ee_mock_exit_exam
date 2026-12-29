@@ -5,6 +5,7 @@ The version number is shown under the author's name.
 ## 1.5.0 (25 December 2026)
 - The header says "Author" instead of "Made by", and shows the version number.
 - Allowed students: the host can limit sign-in to a list of student IDs.
+- Pictures in answer options: the bank columns image_a to image_d are read and shown. The explanation_image column is accepted.
 - The question extractor (Word and PDF papers to a question bank) is linked from the Question bank screen.
 
 ## 1.4.0 (24 December 2026)

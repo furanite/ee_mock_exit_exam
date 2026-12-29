@@ -150,6 +150,7 @@ function renderExam(){
 }
 
 // a question's optional picture: a file that ships with the demo, or one read from an uploaded ZIP (kept in this tab only)
+const optPic=(q,i)=>q.oi&&q.oi[i]?`<img class="optimg" src="${esc(q.oi[i])}" alt="Picture for this option">`:'';
 const figure=q=>q.img?`<img class="qimg" src="${esc(q.img)}" alt="Figure for this question">`:'';
 function paintQuestion(animate){
   const q=EQ[state.qi], card=$('#qcard'), mine=state.answers[state.qi]; if(!card) return;
@@ -157,7 +158,7 @@ function paintQuestion(animate){
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span><span class="sp"></span>
       <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button></div>
     <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${esc(q.t)}</h1>${figure(q)}
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}${optPic(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     <div class="qfoot"><button class="btn ghost" data-act="prev">${ic('arrow','flip')} Previous</button>
       <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span></span>
       <button class="btn" data-act="next"><span data-b="nextlabel"></span> <kbd>Enter</kbd>${ic('arrow','arrow')}</button></div>`;
@@ -452,7 +453,7 @@ function openQuality(){
   const card=q=>`<article class="qm${q.flags.length?' flagged':''}" data-sec="${esc(q.sec)}" data-pct="${q.pct}" data-n="${q.n}" data-flag="${q.flags.length?1:0}">
     <div class="qm-top"><span class="qm-n">Q${q.n}</span><span class="chip neutral">${esc(q.sec)}</span><span class="chip pts">${q.p} ${q.p===1?'point':'points'}</span>${q.flags.map(f=>`<span class="chip bad">${esc(f)}</span>`).join('')}</div>
     <p class="qm-t">${esc(q.t)}</p>
-    <div class="qm-opts">${q.o.map((o,k)=>`<div class="qm-opt${k===q.a?' right':''}"><b>${'ABCD'[k]}</b><span class="qm-ot">${esc(o)}${k===q.a?' <em>correct</em>':''}</span><span class="qm-bar"><i style="width:${Math.round(q.picks[k]/Math.max(1,q.shown)*100)}%"></i></span><span class="qm-c">${q.picks[k]}</span></div>`).join('')}</div>
+    <div class="qm-opts">${q.o.map((o,k)=>`<div class="qm-opt${k===q.a?' right':''}"><b>${'ABCD'[k]}</b><span class="qm-ot">${esc(o)}${optPic(q,k)}${k===q.a?' <em>correct</em>':''}</span><span class="qm-bar"><i style="width:${Math.round(q.picks[k]/Math.max(1,q.shown)*100)}%"></i></span><span class="qm-c">${q.picks[k]}</span></div>`).join('')}</div>
     <div class="qm-stats"><div><span>Answered correctly</span><b>${q.pct}%</b></div><div><span>Students</span><b>${q.shown}</b></div><div><span>Average time</span><b>${ms(q.secs)}</b></div><div><span>Strong vs weak</span><b>${q.disc>0?'+':''}${q.disc.toFixed(2)}</b></div></div></article>`;
   wrap.innerHTML=`<div class="scrim"></div><aside class="drawer wide" role="dialog" aria-modal="true" aria-label="Question quality">
     <div class="dhead"><div><h2>Question quality</h2><span class="muted">How every question performed in this session. Sample numbers in this demo.</span></div>
@@ -529,7 +530,8 @@ function parseCSV(text){
   row.push(cell); if(row.some(x=>x.trim()!=='')) rows.push(row);
   return rows;
 }
-const CSV_OPTIONAL=['image','outcome','explanation','practice'];
+const CSV_OPTIONAL=['image','outcome','explanation','practice','image_a','image_b','image_c','image_d','explanation_image'];
+const OPT_PICS=['image_a','image_b','image_c','image_d'];
 const yes=v=>['yes','y','true','1','practice'].includes(String(v||'').trim().toLowerCase());
 // Same rules as the Raspberry Pi version: eight required columns, then any of image, outcome, explanation, practice.
 // `pics` maps picture file names (lower case) to their address, or is null when a plain CSV was uploaded.
@@ -548,19 +550,23 @@ function checkBank(text,pics){
     const opt={}; extra.forEach((h,i)=>opt[h]=c[8+i]||'');
     if(!sec||sec.length>60){errs.push(`Row ${n}: section is empty or longer than 60 characters.`);return;}
     if(![1,2,4].includes(p)){errs.push(`Row ${n}: points must be 1, 2 or 4.`);return;}
-    if(!t||[a,b,cc,d].some(x=>!x)){errs.push(`Row ${n}: the question and all four options are required.`);return;}
+    // an option may be only a picture (image_a to image_d)
+    if(!t||[a,b,cc,d].some((x,i)=>!x&&!opt[OPT_PICS[i]])){errs.push(`Row ${n}: the question and all four options are required.`);return;}
     if(cor.length!==1||ai<0){errs.push(`Row ${n}: correct must be A, B, C or D.`);return;}
     if(t.length>2000||[a,b,cc,d].some(x=>x.length>500)||(opt.explanation||'').length>2000||(opt.outcome||'').length>80){errs.push(`Row ${n}: text is too long.`);return;}
     const q={p,t,o:[a,b,cc,d],a:ai};
-    if(opt.image){ const name=opt.image.split(/[\\/]/).pop().toLowerCase();
-      if(!pics){errs.push(`Row ${n}: this question names a picture (${opt.image}). Put the CSV and the pictures in one ZIP file and upload the ZIP.`);return;}
-      if(!pics[name]){errs.push(`Row ${n}: the picture ${opt.image} is not in the ZIP file.`);return;}
-      q.img=pics[name]; }
+    // pictures: one for the question, one for each option, one for the explanation (the demo checks that one but does not show explanations)
+    let bad=false; const pic=col=>{ if(bad||!opt[col]) return ''; const name=opt[col].split(/[\\/]/).pop().toLowerCase();
+      if(!pics){errs.push(`Row ${n}: this question names a picture (${opt[col]}). Put the CSV and the pictures in one ZIP file and upload the ZIP.`);bad=true;return '';}
+      if(!pics[name]){errs.push(`Row ${n}: the picture ${opt[col]} is not in the ZIP file.`);bad=true;return '';}
+      return pics[name]; };
+    const qi=pic('image'), oi=OPT_PICS.map(pic); pic('explanation_image'); if(bad) return;
+    if(qi) q.img=qi; if(oi.some(Boolean)) q.oi=oi;
     if(yes(opt.practice)){practice++;return;} // practice-only questions are never drawn for the exam
     let si=secs.indexOf(sec); if(si<0){secs.push(sec);si=secs.length-1;}
     q.s=si; qs.push(q); });
   if(qs.length+practice>2000) errs.push('A bank can hold at most 2000 questions.');
-  return {errs,qs,secs,practice,pics:new Set(qs.filter(q=>q.img).map(q=>q.img)).size};
+  return {errs,qs,secs,practice,pics:new Set(qs.flatMap(q=>[q.img,...(q.oi||[])]).filter(Boolean)).size};
 }
 /* ---------- reading a ZIP (one CSV plus pictures) in the browser, no library ---------- */
 const PIC_TYPES=[[[0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A],'image/png'],[[0xFF,0xD8,0xFF],'image/jpeg'],[[0x47,0x49,0x46,0x38,0x37,0x61],'image/gif'],[[0x47,0x49,0x46,0x38,0x39,0x61],'image/gif']];
@@ -693,9 +699,9 @@ function showBank(name,res){
     return `<tr><td>${esc(s)}</td><td>${n(1)}</td><td>${n(2)}</td><td>${n(4)}</td><td><b>${pts}</b></td><td><span class="mini"><i style="width:${total?pts/total*100:0}%"></i></span>${total?Math.round(pts/total*100):0}%</td></tr>`;}).join('');
   out.innerHTML=`<h3 class="h3">3. Check and confirm</h3>
     <div class="bankres"><span class="chip ${ok?'ok':'bad'}">${ic(ok?'check':'x')} ${ok?`${res.qs.length} questions read from ${esc(name)}`:`${esc(name)} needs fixing`}</span>
-    ${ok&&res.pics?`<span class="chip neutral">${ic('eye')} ${res.pics} ${res.pics===1?'picture':'pictures'} on ${res.qs.filter(q=>q.img).length} ${res.qs.filter(q=>q.img).length===1?'question':'questions'}</span>`:''}
+    ${ok&&res.pics?`<span class="chip neutral">${ic('eye')} ${res.pics} ${res.pics===1?'picture':'pictures'} on ${res.qs.filter(q=>q.img||q.oi).length} ${res.qs.filter(q=>q.img||q.oi).length===1?'question':'questions'}</span>`:''}
     ${ok&&res.practice?`<span class="chip neutral">${res.practice} practice-only ${res.practice===1?'question':'questions'} left out of the exam</span>`:''}
-    ${ok&&res.pics?`<div class="picstrip">${[...new Set(res.qs.filter(q=>q.img).map(q=>q.img))].slice(0,6).map(u=>`<img src="${esc(u)}" alt="Picture from the uploaded file">`).join('')}</div>`:''}
+    ${ok&&res.pics?`<div class="picstrip">${[...new Set(res.qs.flatMap(q=>[q.img,...(q.oi||[])]).filter(Boolean))].slice(0,6).map(u=>`<img src="${esc(u)}" alt="Picture from the uploaded file">`).join('')}</div>`:''}
     ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
     ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
