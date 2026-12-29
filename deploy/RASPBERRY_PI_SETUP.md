@@ -99,3 +99,43 @@ cd /opt/ee_mock_exit_exam && python3 -m unittest discover -s tests   # only if y
 sudo systemctl restart ee-exam                                        # after replacing the app folder
 sudo journalctl -u ee-exam -n 50                                      # recent log lines
 ```
+
+## 10. Offline updates (optional)
+
+With this turned on, the main account can update the app from the host screen by uploading one file
+(**System health**, "Software update"). No internet and no terminal are needed on exam sites.
+
+How it is kept safe: every update file carries a digital signature. The Pi holds only the *public* half of the
+key, in a file the app itself cannot change. The private half stays with the maintainer and never goes on a Pi.
+A file that is changed, incomplete, older than what is running, or signed by anyone else is refused. The
+installed app in `/opt` is never modified; an update is unpacked in the data folder, checked against its
+signature again at every start, tried once, and only then run. If any check fails, the installed version runs.
+
+One time, on the maintainer's computer (not the Pi):
+
+```
+python3 tools/make_update.py new-key --key update-private.key
+```
+
+Keep `update-private.key` secret, with a copy somewhere safe. The command prints the public key (64 characters).
+
+One time, on each Pi:
+
+```
+sudo mkdir -p /etc/ee-exam
+echo "PASTE-THE-PUBLIC-KEY-HERE" | sudo tee /etc/ee-exam/update.pub
+sudo chmod 644 /etc/ee-exam/update.pub
+```
+
+The service file in `deploy/` already starts the app through `app/launch.py` with
+`--update-key /etc/ee-exam/update.pub`. Without that file, updates by upload simply stay off.
+
+For each release, on the maintainer's computer:
+
+```
+python3 tools/make_update.py build --key update-private.key --notes "What changed"
+```
+
+This writes `ee-exam-update-<version>.zip`. Take it to the Pi's network on a USB stick, sign in as `admin`, open
+**System health**, choose the file, then **Apply and restart**. The exam must be closed. To go back, use
+**Remove updates** on the same screen: the Pi returns to the version installed in `/opt`.

@@ -1,3 +1,7 @@
 data/
 __pycache__/
 *.pyc
+# the update signing key must never be committed
+update-private.key
+*.private.key
+ee-exam-update-*.zip

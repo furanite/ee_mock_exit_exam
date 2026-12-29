@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exam_core import Exam, ExamError, OWNER  # noqa: E402
+from exam_core import Exam, ExamError, OWNER, VERSION  # noqa: E402
+import updates  # noqa: E402
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 MAX_JSON = 128 * 1024            # the longest formula sheet plus instructions, in any alphabet
@@ -117,6 +118,7 @@ def load_static():
 class App:
     def __init__(self, data_dir, backup_dir=None):
         self.exam = Exam(data_dir, backup_dir)
+        self.update_key = None      # the public key that update packages must be signed with; None = updates off
         self.static = load_static()
         self.extractor = load_extractor()
         self.host_fail_ip = RateLimiter(5, 15 * 60)      # 5 wrong passwords per address per 15 minutes
@@ -484,6 +486,61 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
 
+    # ---------- signed offline updates (main account only) ----------
+    def _update_info(self):
+        app = self.app
+        return {"enabled": bool(app.update_key), "running": VERSION, "installed": os.environ.get("EE_EXAM_BASE_VERSION", VERSION),
+                "launcher": bool(os.environ.get("EE_EXAM_LAUNCHER")), **updates.pending(app.exam.data_dir)}
+
+    def _owner_password(self, data):
+        ip = self.client_address[0]
+        if self.app.host_fail_ip.blocked(ip):
+            raise ExamError("Too many wrong passwords. Wait 15 minutes.", 429)
+        if not self.app.exam.owner_password_ok(data.get("password")):
+            self.app.host_fail_ip.hit(ip)
+            raise ExamError("That is not the main account's password.", 403)
+        if self.app.exam.is_open():
+            raise ExamError("Close the exam first. The app restarts when an update is applied.", 409)
+
+    def _restart_soon(self):
+        if not os.environ.get("EE_EXAM_LAUNCHER"):
+            return False
+        threading.Timer(0.8, os._exit, (0,)).start()      # the service manager starts the app again, through launch.py
+        return True
+
+    def _post_host_update_upload(self):
+        self._require_owner()
+        data = self._body(updates.MAX_PACKAGE)
+        try:
+            manifest, raw, signature, files = updates.verify_package(data, self.app.update_key, VERSION)
+            updates.stage(self.app.exam.data_dir, manifest, raw, signature, files)
+        except updates.UpdateError as exc:
+            self.app.exam.note(OWNER, "update_refused", str(exc))
+            raise ExamError(str(exc), 422)
+        self.app.exam.note(OWNER, "update_uploaded", "version %s, %d files" % (manifest["version"], len(files)))
+        self._json(200, {"ok": True, "version": manifest["version"], "files": len(files), "notes": str(manifest.get("notes", ""))[:2000]})
+
+    def _post_host_update_apply(self):
+        self._require_owner()
+        data = self._json_body()
+        self._owner_password(data)
+        try:
+            if updates.version_tuple(data.get("version")) <= updates.version_tuple(VERSION):
+                raise updates.UpdateError("That version is not newer than the one running.")
+            updates.activate(self.app.exam.data_dir, data["version"])
+            updates.verify_staged(self.app.exam.data_dir, self.app.update_key, os.environ.get("EE_EXAM_BASE_VERSION", VERSION))
+        except updates.UpdateError as exc:
+            raise ExamError(str(exc), 422)
+        self.app.exam.note(OWNER, "update_applied", "version %s" % data["version"])
+        self._json(200, {"ok": True, "restarting": self._restart_soon()})
+
+    def _post_host_update_remove(self):
+        self._require_owner()
+        self._owner_password(self._json_body())
+        updates.deactivate(self.app.exam.data_dir)
+        self.app.exam.note(OWNER, "update_removed", "back to the installed version")
+        self._json(200, {"ok": True, "restarting": self._restart_soon()})
+
     def _get_host_backups(self):
         self._require_host(False)
         self._json(200, self.app.exam.backups())
@@ -505,6 +562,7 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         data = self.app.exam.health()
         data["https"] = bool(getattr(self.app, "https", False))
+        data["update"] = self._update_info()
         self._json(200, data)
 
     def _post_host_clock(self):
@@ -691,10 +749,21 @@ def main():
     parser.add_argument("--backup-dir", help="folder for automatic backups, for example a mounted USB stick")
     parser.add_argument("--cert", help="certificate file; turns on HTTPS (use together with --key)")
     parser.add_argument("--key", help="private key file for --cert")
+    parser.add_argument("--update-key", help="file with the public key for signed offline updates (start through launch.py)")
+    parser.add_argument("--check", action="store_true", help="load everything, then exit: used to try an update before it runs")
     args = parser.parse_args()
+    if args.check:
+        load_static()
+        load_extractor()
+        print("ok %s" % VERSION)
+        return
     if bool(args.cert) != bool(args.key):
         sys.exit("Give both --cert and --key, or neither.")
     server = make_server(args.host, args.port, args.data, args.cert, args.key, args.backup_dir)
+    if args.update_key:
+        server.app.update_key = updates.read_public_key(args.update_key)
+        if not server.app.update_key:
+            print("The update key file %s is missing or not valid; offline updates stay off." % args.update_key, file=sys.stderr, flush=True)
     if not server.app.exam.has_password():
         sys.exit("No host password is set. Run:  python3 app/manage.py set-password")
     print("EE Mock Exit Exam running on %s://%s:%d  (host screen: /host)" % ("https" if args.cert else "http", args.host, args.port), flush=True)

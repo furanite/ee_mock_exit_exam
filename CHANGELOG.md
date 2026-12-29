@@ -16,6 +16,7 @@ The version number is shown under the author's name on every screen.
 - System health screen: date and time, database check, storage, backup, HTTPS, temperature and load. If the Pi's clock is wrong (it has no battery clock), the host corrects it from their own computer in one click; this is refused while an exam is open so no timer can jump.
 - Restore from a backup, on the System health screen: lists the backups on the USB stick with what each holds. Main account only, password asked again, never while an exam is open; passwords stay as they are and the replaced database is saved first.
 - Logo setting: the host can show one of eight product logos in the header (Exam settings). The default is no logo.
+- Offline updates: the main account can upload a signed update file on the System health screen. The Pi accepts only files signed by the maintainer (Ed25519), re-checks the update at every start, and falls back to the installed version if anything is wrong. Off until an update key is installed.
 - Sign-in codes: an exam code for the room, and optional personal codes printed on slips, so one student cannot sign in as another.
 - Several host accounts under the main account "admin", and an activity log that names who did what.
 

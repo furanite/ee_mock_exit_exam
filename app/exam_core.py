@@ -2058,6 +2058,19 @@ class Exam:
             out.append(item)
         return {"configured": True, "backups": out}
 
+    def owner_password_ok(self, password):
+        with self.lock:
+            return isinstance(password, str) and verify_password(password, self.get_meta("host_password") or DUMMY_HASH)
+
+    def note(self, who, action, detail=""):
+        """Write a line to the activity log from outside the core (updates)."""
+        with self._tx():
+            self.audit(who, action, detail)
+
+    def is_open(self):
+        with self.lock:
+            return self.session()["status"] == "open"
+
     def restore(self, name, password, who=OWNER):
         """Replace everything in the database with a backup. Host accounts and passwords stay as they are now,
         and the database being replaced is first saved next to it, so a wrong restore can be undone."""
