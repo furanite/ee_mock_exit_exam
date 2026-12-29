@@ -279,9 +279,9 @@ function paintQuestion(animate){
   const fill = () => {
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.points} ${q.points>1?'points':'point'}</span><span class="chip neutral">${esc(q.section)}</span><span class="sp"></span>
       <button type="button" class="tool marktool${q.marked&&q.marked[q.n-1]?' on':''}" data-act="mark" aria-pressed="${!!(q.marked&&q.marked[q.n-1])}">${ic('flag')} <span class="lbl">${q.marked&&q.marked[q.n-1]?'Marked for review':'Mark for review'}</span></button>
-      <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button>
+      <button type="button" class="tool navtool" data-act="nav">${ic('one')} <span class="lbl">Questions</span><span class="sr-only"> answered </span> <b data-b="count"></b></button>
       ${q.formulas?`<button type="button" class="tool" data-act="formulas">${ic('book')} Formulas</button>`:''}
-      <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="Larger text">A+</button></span></div>
+      <span class="zoomer" role="group" aria-label="Text size"><button type="button" class="tool" data-act="zoomout" aria-label="A−, smaller text" title="Smaller text">A−</button><button type="button" class="tool" data-act="zoomin" aria-label="A+, larger text" title="Larger text">A+</button></span></div>
     <h1 class="qtext"><span class="qno">${q.n}.</span> ${rich(q.text)}</h1>${figure(q.image)}
     <div class="opts" role="radiogroup" aria-label="Answer choices">${q.options.map((o,i)=>`<label class="opt${q.chosen===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${q.chosen===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${optHtml(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     ${q.nav_rule==='forward'?`<p class="rulenote">${ic('lock')} You cannot return to this question after you move on.</p>`:q.nav_rule==='section'&&lastOfSection(q)&&q.n<q.total?`<p class="rulenote">${ic('lock')} This is the last question of ${esc(q.section)}. You cannot return to this section after you continue.</p>`:''}
@@ -517,7 +517,7 @@ function buildCalc(){
   const el=$('#calc'); if(!el) return;
   el.innerHTML=`<div class="calc-head"><span>${ic('calc')} Calculator</span><button data-act="calc" aria-label="Hide calculator">Hide</button></div>
   <div class="disp" aria-live="polite"><div class="expr"><bdi id="cexpr"></bdi></div><div class="res" id="cres">0</div></div>
-  <div class="keys">${KEYS.map(([l,c,v])=>`<button type="button" class="${c}" data-k="${v}"${v==='deg'?' id="degKey" aria-label="Angle unit"':''}>${l}</button>`).join('')}</div>`;
+  <div class="keys">${KEYS.map(([l,c,v])=>`<button type="button" class="${c}" data-k="${v}"${v==='deg'?' id="degKey" title="Angle unit. Press to switch between degrees and radians."':''}>${l}</button>`).join('')}</div>`;
   el.addEventListener('click',e=>{const b=e.target.closest('[data-k]'); if(b) calcKey(b.dataset.k);});
   el.addEventListener('keydown',e=>{
     const map={'*':'×','/':'÷','-':'−','Enter':'eq','=':'eq','Backspace':'del','Escape':'ac'};
@@ -625,7 +625,7 @@ function renderDash(animate){
     <button class="btn ghost" id="historyBtn">${ic('history')} Past sessions</button>
     ${ov.backup.configured?`<button class="btn ghost" id="backupBtn">${ic('save')} Back up now</button><span class="chip ${ov.backup.last?(ov.backup.last.ok?'ok':'bad'):'neutral'}">${ov.backup.last?(ov.backup.last.ok?`Backed up ${new Date(ov.backup.last.at*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}`:'Last backup failed'):'No backup yet'}</span>`:''}
     ${ses.release!=='none'?`<span class="chip ok">${ic('check')} Results released to students</span>`:''}${ses.practice_open?`<span class="chip ${st==='open'?'neutral':'ok'}">${ic('bolt')} Practice ${st==='open'?'paused during the exam':'open'}</span>`:''}</div>
-  ${st==='open'?`<button type="button" class="card livestrip" id="liveStrip" aria-label="Open live monitoring"></button>`:''}
+  ${st==='open'?`<button type="button" class="card livestrip" id="liveStrip" title="Open live monitoring"></button>`:''}
   ${setup}
   <div class="kpis">
     ${kpi(0,'target','Average score',s.average ?? '—','%',s.median==null?'No submitted attempts yet':`Median ${s.median}% · spread ±${s.std_dev ?? 0}`,1)}
@@ -728,6 +728,18 @@ async function exportAll(sessionId, excel){
   if(b) b.disabled=false;
 }
 
+
+/* ---------- keyboard: focus stays inside the open dialog, drawer or full-screen layer, and returns when it closes ---------- */
+const LAYERS=['#tourWrap','#modalWrap','#drawerWrap','#liveWrap'];
+const focusables=w=>[...w.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])')].filter(e=>e.getClientRects().length);
+let lastFocus={el:null,id:''};
+document.addEventListener('focusin',e=>{ if(e.target.closest&&!LAYERS.some(s=>e.target.closest(s))) lastFocus={el:e.target,id:e.target.id}; });
+document.addEventListener('keydown',e=>{ if(e.key!=='Tab') return; const w=LAYERS.map(s=>document.querySelector(s)).find(Boolean); if(!w) return;
+  const f=focusables(w); if(!f.length) return; const first=f[0], last=f[f.length-1], a=document.activeElement;
+  if(!w.contains(a)){ e.preventDefault(); first.focus(); } else if(e.shiftKey&&a===first){ e.preventDefault(); last.focus(); } else if(!e.shiftKey&&a===last){ e.preventDefault(); first.focus(); } });
+function refocus(wait){ const go=()=>{ if(LAYERS.some(s=>document.querySelector(s))) return; const a=document.activeElement; if(a&&a!==document.body&&document.contains(a)) return;
+  const e=lastFocus.el&&document.contains(lastFocus.el)?lastFocus.el:lastFocus.id&&document.getElementById(lastFocus.id); if(e) e.focus({preventScroll:true}); }; go(); setTimeout(go, wait||30); }
+
 /* ---------- drawers, dialogs, toasts ---------- */
 function drawer(label, html, cls){
   closeDrawer(true);
@@ -739,7 +751,7 @@ function drawer(label, html, cls){
   return wrap;
 }
 const dhead=(top,title,sub)=>`<div class="dhead"><div>${top}<h2>${title}</h2><span class="muted">${sub}</span></div><button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>`;
-function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduce.matches){w.remove();return;} w.id='drawerGone'; $('.drawer',w).classList.add('closing'); $('.scrim',w).classList.add('fadeout'); setTimeout(()=>w.remove(),250);}
+function closeDrawer(now){const w=$('#drawerWrap'); if(!w) return; if(now||reduce.matches){w.remove();refocus();return;} w.id='drawerGone'; $('.drawer',w).classList.add('closing'); $('.scrim',w).classList.add('fadeout'); setTimeout(()=>{w.remove();refocus();},250);}
 let toastT; function toast(html){$$('.toast').forEach(t=>t.remove()); const t=document.createElement('div'); t.className='toast'; t.setAttribute('role','status'); t.innerHTML=html; document.body.appendChild(t); clearTimeout(toastT); toastT=setTimeout(()=>t.remove(),5200);}
 // resolves to null when cancelled; to {} when confirmed, or {field: value} when the dialog asks for a text value
 function confirmBox(title,text,ok,field){
@@ -750,7 +762,7 @@ function confirmBox(title,text,ok,field){
       ${field?`<label class="field">${esc(field.label||'Session name')}<input id="mField" maxlength="80" type="${field.type||'text'}" value="${esc(field.value||'')}" required></label>`:''}
       <div class="btnrow"><button type="button" class="btn ghost" id="mNo">Cancel</button><button class="btn" type="submit">${esc(ok)}</button></div></form>`;
     document.body.appendChild(w);
-    const done=v=>{w.remove();resolve(v);};
+    const done=v=>{w.remove();refocus();resolve(v);};
     (field?$('#mField',w):$('#mNo',w)).focus();
     $('#mNo',w).onclick=()=>done(null); $('.scrim',w).onclick=()=>done(null);
     w.addEventListener('keydown',e=>{if(e.key==='Escape')done(null);});
@@ -1102,7 +1114,7 @@ function openLive(){
   w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="chip pts" id="livePaused" hidden>${ic('clock')} Exam paused: timers are stopped</span><span class="sp"></span><span class="chip neutral">${ic('lock')} Read-only</span></div>
     <div class="live-kpis" id="liveKpis"></div>
     <div class="live-cols"><div><div class="live-bar"><div class="live-filters" id="liveFilters" role="group" aria-label="Show"></div></div><div class="live-grid" id="liveGrid"></div></div>
-      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed"></ol></aside></div>`;
+      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed" tabindex="0" aria-label="Alerts, newest first"></ol></aside></div>`;
   document.body.appendChild(w); document.body.classList.add('live-open');
   $('#liveBack', w).onclick = closeLive; $('#liveBack', w).focus();
   w.addEventListener('click', e => {
@@ -1124,7 +1136,7 @@ function paintLive(){
   $('#liveFilters').innerHTML = filters.map(([k,l,n])=>`<button type="button" data-lf="${k}" aria-pressed="${liveFilter===k}">${l} <b>${n}</b></button>`).join('');
   const show = all.filter(x => liveFilter==='all' || (liveFilter==='need' ? need(x) : x.state===liveFilter));
   $('#liveGrid').innerHTML = show.map(x => { const L = LIVE[x.state], done = x.state==='submitted';
-    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}" aria-label="Student ${esc(x.student_id)}, ${L[0]}">
+    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}">
       <span class="lrow"><span class="lsid">${esc(x.student_id)}</span><span class="ldot" title="${L[0]}"></span></span>${x.name?`<span class="lname">${esc(x.name)}</span>`:''}
       <span class="lq">${done?`Submitted · ${x.answered} of ${x.total} answered`:`<b>Question ${x.question} of ${x.total}</b> · ${esc(x.section||'')}`}</span>
       <span class="lbar"><i style="width:${x.total?x.answered/x.total*100:0}%"></i></span>
