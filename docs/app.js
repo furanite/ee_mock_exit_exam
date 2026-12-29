@@ -642,6 +642,38 @@ async function readBankZip(buf){
     const res=checkBank(text,pics); res.errs=errs.concat(res.errs); res.urls=made; return res;
   }catch(err){ made.forEach(x=>URL.revokeObjectURL(x)); return fail(/ZIP/.test(err.message)?err.message:'The ZIP file is damaged.'); }
 }
+/* ---------- the uploaded bank is kept in this browser (IndexedDB), so reloading the page does not lose it ---------- */
+const keep = {
+  db(){ return new Promise((res,rej)=>{ const r=indexedDB.open('ee-mock-demo',1); r.onupgradeneeded=()=>r.result.createObjectStore('kv'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); },
+  async run(mode,fn){ const db=await this.db(); return new Promise((res,rej)=>{ const t=db.transaction('kv',mode), q=fn(t.objectStore('kv')); t.oncomplete=()=>{db.close();res(q.result);}; t.onabort=t.onerror=()=>{db.close();rej(t.error);}; }); },
+  get(k){ return this.run('readonly',s=>s.get(k)); }, set(k,v){ return this.run('readwrite',s=>s.put(v,k)); }, del(k){ return this.run('readwrite',s=>s.delete(k)); }
+};
+let kept=null, keptBlobs={};  // kept = {name, saved} when the bank in use is stored in this browser
+const picUrls=qs=>[...new Set(qs.flatMap(q=>[q.img,...(q.oi||[])]).filter(u=>typeof u==='string'&&u.startsWith('blob:')))];
+async function keepBank(name){
+  if(builtinBank) return false;
+  try{
+    const blobs={}; for(const u of picUrls(BANK)) blobs[u]=keptBlobs[u]||await (await fetch(u)).blob();
+    const rec={v:1,name:name||(kept&&kept.name)||'uploaded file',saved:Date.now(),secs:ES,qs:BANK,bp:BP,blobs};
+    await keep.set('bank',rec); keptBlobs=blobs; kept={name:rec.name,saved:rec.saved}; return true;
+  }catch(_){ kept=null; return false; }
+}
+async function restoreBank(){
+  let rec; try{ rec=await keep.get('bank'); }catch(_){ return false; }
+  const okQ=q=>q&&Number.isInteger(q.s)&&[1,2,4].includes(q.p)&&typeof q.t==='string'&&Array.isArray(q.o)&&q.o.length===4&&[0,1,2,3].includes(q.a);
+  if(!rec||rec.v!==1||!Array.isArray(rec.secs)||!rec.secs.length||!Array.isArray(rec.qs)||!rec.qs.length||!rec.qs.every(okQ)||rec.qs.some(q=>q.s<0||q.s>=rec.secs.length)) return false;
+  const map={}, blobs={}; for(const [old,b] of Object.entries(rec.blobs||{})){ if(b instanceof Blob){ const u=URL.createObjectURL(b); map[old]=u; blobs[u]=b; } }
+  const swap=u=>u&&u.startsWith('blob:')?(map[u]||''):u;
+  bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=Object.values(map); keptBlobs=blobs;
+  BANK=rec.qs.map(q=>Object.assign({},q,q.img?{img:swap(q.img)}:{},q.oi?{oi:q.oi.map(swap)}:{})); ES=rec.secs.map(String); builtinBank=false;
+  const full=defaultBP(false), bp=rec.bp;
+  BP=Array.isArray(bp)&&bp.length===ES.length&&bp.every((r,s)=>Array.isArray(r)&&r.length===3&&r.every((n,k)=>Number.isInteger(n)&&n>=0&&n<=full[s][k]))&&bp.flat().some(n=>n>0)?bp:full;
+  kept={name:String(rec.name||'uploaded file'),saved:+rec.saved||Date.now()}; return true;
+}
+async function forgetBank(){
+  try{ await keep.del('bank'); }catch(_){}
+  bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=[]; keptBlobs={}; kept=null; builtinBank=true; ES=SECTIONS.slice(); initBank();
+}
 /* ---------- host: allowed students (only these IDs can sign in) ---------- */
 let ALLOWED_TEXT='';
 // one student per line: the ID, then optionally a comma, tab or space and the name; the same rules as the Raspberry Pi version
@@ -691,6 +723,7 @@ function openBank(){
   wrap.innerHTML=`<div class="scrim"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Question bank">
     <div class="dhead"><div><h2>Question bank</h2><span class="muted">Upload the questions before the exam starts. The bank locks once the first student signs in.</span></div>
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    ${builtinBank?'':`<div class="keptnote" id="keptNote">${ic('lock')}<span><strong>In use: ${BANK.length} questions${kept?` from ${esc(kept.name)}`:''}.</strong> ${kept?`They are kept in this browser on this computer, so they are still here after the page is reloaded. Nothing is sent anywhere. On a shared computer, remove them when you finish.`:'This browser could not keep them, so they will be gone when the page is reloaded.'}</span><button class="btn ghost" id="forgetBank">Remove and use the starter questions</button></div>`}
     <a class="extlink" href="question-extractor/" target="_blank" rel="noopener">${ic('bolt')}<span><strong>Have the questions in Word or PDF papers?</strong> Open the question extractor. It reads the papers on your computer, lets you check each question, and downloads an "Exam app file" (ZIP) to upload in step 2.</span>${ic('arrow')}</a>
     <div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel and Google Sheets can both save as CSV.</p>
       <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button>
@@ -705,6 +738,7 @@ function openBank(){
   $('#dClose').focus();
   $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  const fb=$('#forgetBank'); if(fb) fb.onclick=async()=>{ await forgetBank(); closeDrawer(); renderDash(); toast(`${ic('check')} The uploaded questions were removed from this browser. The starter questions are in use again.`); };
   $('#copyTpl').onclick=()=>navigator.clipboard.writeText(CSV_HEAD).then(()=>toast(`${ic('check')} Header row copied.`),()=>toast('Copy was blocked. Select the text above and copy it.'));
   const take=(name,text)=>showBank(name,checkBank(text));
   const bad=(n,m)=>showBank(n,{errs:[m],qs:[],secs:[]});
@@ -733,7 +767,8 @@ function showBank(name,res){
     ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
     ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
-  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); closeDrawer(); renderDash(); toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. Set how many to use in Exam settings.`); };
+  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); keptBlobs={}; kept=null; closeDrawer(); renderDash();
+    keepBank(name).then(ok=>toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. ${ok?'It is kept in this browser, so a reload does not lose it.':'This browser could not keep it, so it will be gone after a reload.'} Set how many to use in Exam settings.`)); };
 }
 
 /* ---------- exam settings: how many questions of each point level per section ---------- */
@@ -757,7 +792,7 @@ function openSettings(){
   $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
   $('#useAll').onclick=()=>{ES.forEach((_,s)=>[0,1,2].forEach(k=>{const e=$(`input[data-s="${s}"][data-k="${k}"]`,wrap);e.value=e.max;}));paint();};
-  $('#saveSet').onclick=()=>{const b=read(); if(!b.flat().some(n=>n>0)){toast('Choose at least one question.');return;} BP=b; closeDrawer(); toast(`${ic('check')} Saved: ${b.flat().reduce((a,c)=>a+c,0)} questions per student, drawn at random from ${BANK.length}.`);};
+  $('#saveSet').onclick=()=>{const b=read(); if(!b.flat().some(n=>n>0)){toast('Choose at least one question.');return;} BP=b; keepBank(); closeDrawer(); toast(`${ic('check')} Saved: ${b.flat().reduce((a,c)=>a+c,0)} questions per student, drawn at random from ${BANK.length}.`);};
 }
 
 /* ---------- boot (keeps the chosen theme and view across a page update) ---------- */
@@ -772,3 +807,5 @@ function start(d){ const ve=document.getElementById('ver'); if(ve) ve.textConten
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
 if(hot&&hot.ready) hot.ready(start); else start({});
+// bring back a bank uploaded earlier in this browser (never while someone is in the middle of the exam)
+restoreBank().then(ok=>{ if(ok&&!(state.view==='student'&&state.screen!=='login')){ render(); toast(`${ic('check')} Using the ${BANK.length} questions uploaded earlier${kept?` from ${esc(kept.name)}`:''}. The host can remove them on the Question bank screen.`); } });

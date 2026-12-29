@@ -529,3 +529,4 @@ body[data-theme=B] .bad-note,body[data-theme=I] .bad-note{color:#FF9B93}
 @media (min-width:900px){ #qcard .opts:has(.optimg){display:grid;grid-template-columns:1fr 1fr;gap:10px} #qcard .opts:has(.optimg) .optimg{max-height:120px} }
 
 .katex{font-size:1.08em}
+.keptnote{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--r,12px);background:var(--surface2);font-size:14px;line-height:1.45}.keptnote>span{flex:1 1 260px}.keptnote .ic{flex:none;margin-top:2px}
