@@ -305,7 +305,7 @@ def _dashboard(wb, ws, data, f, ov, done, sections, outcomes):
     ws.set_row(1, 34)
     ws.write_string(2, 3, "Mock Exit Exam · %s · %d questions and %d points per student · %d minutes · pass mark %d%%" % (
         time.strftime("%d %B %Y", time.localtime(ses["created_at"])), ov["bank"]["exam_questions"], ov["bank"]["exam_points"], ses["duration_min"], ses["pass_mark"]), f["subtitle"])
-    ws.write_string(3, 3, "Exported %s" % time.strftime("%d %B %Y, %H:%M"), f["subtitle"])
+    ws.write_string(3, 3, "Exported %s" % time.strftime("%d %B %Y, %H:%M", time.localtime(ov.get("server_time") or time.time())), f["subtitle"])
 
     tiles = [("Average score", st["average"], "kpi_pct", "median %s%%" % st["median"] if st["median"] is not None else "no submissions yet"),
              ("Pass rate", st["pass_rate"], "kpi_pct", "%d of %d passed" % (st["passed"], st["submitted"])),

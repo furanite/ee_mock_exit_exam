@@ -1165,6 +1165,41 @@ class QuestionLibrary(Base):
         self.assertEqual(h.get("/api/media/%d" % q["option_images"][1])[2], PNG + b"1")
 
 
+class ClockAndHealth(Base):
+    def test_health_report(self):
+        h = self.host()
+        status, d, _, _ = h.get("/api/host/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(d["database"]["ok"] and d["disk"]["free_bytes"] > 0 and d["version"] == exam_core.VERSION and d["https"] is False)
+        self.assertLess(abs(d["now"] - time.time()), 5)
+        self.assertEqual(Client(self.port).get("/api/host/health")[0], 401)
+
+    def test_host_corrects_the_clock_but_never_during_an_exam(self):
+        h = self.host()
+        year = 365 * 86400
+        for bad in (None, "now", True, 0, 1e12, -5):
+            self.assertEqual(h.post("/api/host/clock", {"now": bad})[0], 400, bad)
+        status, d, _, _ = h.post("/api/host/clock", {"now": time.time() + year})
+        self.assertEqual(status, 200)
+        self.assertLess(abs(d["moved"] - year), 5)
+        self.assertEqual(h.get("/api/host/overview")[0], 200)                 # the host stays signed in
+        self.assertLess(abs(h.get("/api/host/overview")[1]["server_time"] - (time.time() + year)), 5)
+        h.post("/api/host/session", {"name": "Dated"})
+        created = self.exam.db.execute("SELECT created_at FROM sessions ORDER BY id DESC").fetchone()["created_at"]
+        self.assertLess(abs(created - (time.time() + year)), 5)               # new records carry the corrected date
+        # the correction survives a restart
+        self.assertLess(abs(exam_core.Exam(self.exam.data_dir).clock() - (time.time() + year)), 5)
+        h.post("/api/host/bank", raw=make_bank(2).encode())
+        h.post("/api/host/open")
+        c, state = self.student("202100417")
+        self.assertEqual(h.post("/api/host/clock", {"now": time.time()})[0], 409)
+        self.assertEqual(c.get("/api/student/state")[1]["status"], "active")
+        self.assertGreater(c.get("/api/student/state")[1]["seconds_left"], 60)
+        h.post("/api/host/close")
+        self.assertEqual(h.post("/api/host/clock", {"now": time.time()})[0], 200)
+        self.assertEqual(Client(self.port).post("/api/host/clock", {"now": time.time()})[0], 401)
+
+
 class SignInCodesAndAccounts(Base):
     def test_exam_code_shown_by_the_invigilator(self):
         h = self.open_exam()

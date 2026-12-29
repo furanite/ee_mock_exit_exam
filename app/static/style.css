@@ -702,3 +702,13 @@ body.live-open{overflow:hidden}
 .libtable .chip{white-space:nowrap;font-size:11px;padding:3px 8px}
 .libtable th,.libtable td{padding-left:8px;padding-right:8px}
 .libq{min-width:200px}
+
+/* ---------- system health ---------- */
+.hlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.hrow{display:flex;gap:12px;align-items:flex-start;background:var(--surface2);border-radius:var(--r-sm);padding:12px 14px}
+.hrow>.chip{flex:none;min-width:70px;justify-content:center}
+.hrow>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.hrow .btnrow{margin-top:8px}
+.chip.warnc{background:#FFF1D6;color:#8A5A00}
+body[data-theme=B] .chip.warnc,body[data-theme=I] .chip.warnc{background:#4a3a12;color:#FFD27A}
+.chipbtn{border:0;cursor:pointer;font:inherit;font-weight:700}

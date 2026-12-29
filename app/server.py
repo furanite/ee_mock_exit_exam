@@ -484,6 +484,16 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
 
+    def _get_host_health(self):
+        self._require_host(False)
+        data = self.app.exam.health()
+        data["https"] = bool(getattr(self.app, "https", False))
+        self._json(200, data)
+
+    def _post_host_clock(self):
+        self._require_host(True)
+        self._json(200, self.app.exam.set_clock(self._json_body().get("now")))
+
     def _get_host_library(self):
         self._require_host(False)
         self._json(200, self.app.exam.library())

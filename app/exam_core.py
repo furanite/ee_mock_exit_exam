@@ -434,6 +434,13 @@ class Exam:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self.started = time.time()
+        self._offset = 0.0
+        saved = self.db.execute("SELECT value FROM meta WHERE key='clock_offset'").fetchone()
+        try:
+            self._offset = float(saved["value"]) if saved else 0.0
+        except ValueError:
+            pass
         self._migrate()
         self.cohorts = {}       # session id -> class averages of a closed session, which can no longer change
         self.presence = {}
@@ -455,7 +462,65 @@ class Exam:
     def audit(self, actor, action, detail=""):
         if actor == "host":      # which host account did it; set for each request by the server
             actor = getattr(self.acting, "name", None) or "host"
-        self.db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?,?,?,?)", (time.time(), actor, action, str(detail)[:500]))
+        self.db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?,?,?,?)", (self.clock(), actor, action, str(detail)[:500]))
+
+    # ---------- the clock ----------
+    # A Raspberry Pi has no battery clock. Without the internet it wakes up with the time of its last shutdown,
+    # so the host can correct it from their own computer. The correction is kept as an offset: the system clock is
+    # never touched, and it cannot be changed while an exam is open, so no timer can jump.
+    def clock(self):
+        return time.time() + self._offset
+
+    def set_clock(self, now):
+        if isinstance(now, bool) or not isinstance(now, (int, float)) or not 1577836800 <= now <= 4102444800:      # 2020 to 2100
+            raise ExamError("That date and time is not valid.")
+        with self._tx():
+            if self.session()["status"] == "open":
+                raise ExamError("The date and time cannot be changed while the exam is open. Close the exam first, or change it before you open the next one.", 409)
+            delta = float(now) - self.clock()
+            self._offset += delta
+            self.set_meta("clock_offset", repr(self._offset))
+            self.db.execute("UPDATE host_sessions SET expires_at = expires_at + ?", (delta,))      # nobody is signed out by the change
+            self.audit("host", "clock_set", "moved by %+d seconds" % round(delta))
+            return {"ok": True, "now": self.clock(), "moved": round(delta)}
+
+    def health(self):
+        """What the host needs to know about the machine before an exam day."""
+        with self.lock:
+            sess = self.session()
+            count = lambda sql: self.db.execute(sql).fetchone()[0]
+            try:
+                integrity = self.db.execute("PRAGMA quick_check").fetchone()[0]
+            except sqlite3.Error as exc:
+                integrity = str(exc)
+            db_bytes = sum(os.path.getsize(os.path.join(self.data_dir, f)) for f in os.listdir(self.data_dir) if f.startswith("exam.sqlite3"))
+            out = {"version": VERSION, "now": self.clock(), "clock_offset": round(self._offset), "timezone": time.strftime("%Z"), "utc_offset_min": -(time.altzone if time.localtime().tm_isdst > 0 else time.timezone) // 60,
+                   "uptime_seconds": int(time.time() - self.started), "session_status": sess["status"],
+                   "database": {"ok": integrity == "ok", "message": integrity, "bytes": db_bytes},
+                   "counts": {"sessions": count("SELECT COUNT(*) FROM sessions"), "attempts": count("SELECT COUNT(*) FROM attempts"), "questions": count("SELECT COUNT(*) FROM questions"),
+                              "picture_bytes": count("SELECT COALESCE(SUM(LENGTH(data)),0) FROM images")},
+                   "backup": self.backup_status()}
+        usage = shutil.disk_usage(self.data_dir)
+        out["disk"] = {"free_bytes": usage.free, "total_bytes": usage.total}
+        try:
+            out["load"] = round(os.getloadavg()[0], 2)
+            out["cpus"] = os.cpu_count() or 1
+        except (OSError, AttributeError):
+            out["load"] = None
+        out["temperature_c"] = out["memory_free_bytes"] = None
+        try:
+            with open("/sys/class/thermal/thermal_zone0/temp") as fh:
+                out["temperature_c"] = round(int(fh.read().strip()) / 1000.0, 1)
+        except (OSError, ValueError):
+            pass
+        try:
+            with open("/proc/meminfo") as fh:
+                for line in fh:
+                    if line.startswith("MemAvailable:"):
+                        out["memory_free_bytes"] = int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return out
 
     def get_meta(self, key):
         with self.lock:      # one connection serves every thread, so every read takes the lock too
@@ -467,7 +532,7 @@ class Exam:
 
     def _new_session_row(self, name, duration, pass_mark, theme, blueprint, shuffle=1, instructions=DEFAULT_INSTRUCTIONS, formula_text="", practice_open=0, same_set=1, shuffle_order=1):
         cur = self.db.execute("INSERT INTO sessions (name, created_at, status, duration_min, pass_mark, theme, blueprint, shuffle, instructions, formula_text, practice_open, same_set, shuffle_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                              (name, time.time(), "draft", duration, pass_mark, theme, json.dumps(blueprint), shuffle, instructions, formula_text, practice_open, same_set, shuffle_order))
+                              (name, self.clock(), "draft", duration, pass_mark, theme, json.dumps(blueprint), shuffle, instructions, formula_text, practice_open, same_set, shuffle_order))
         return cur.lastrowid
 
     def _session_by_id(self, session_id):
@@ -524,8 +589,8 @@ class Exam:
             return None
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         with self._tx():
-            self.db.execute("DELETE FROM host_sessions WHERE expires_at < ?", (time.time(),))
-            self.db.execute("INSERT INTO host_sessions (token_hash, csrf, expires_at, who) VALUES (?,?,?,?)", (_hash_token(token), csrf, time.time() + 8 * 3600, username))
+            self.db.execute("DELETE FROM host_sessions WHERE expires_at < ?", (self.clock(),))
+            self.db.execute("INSERT INTO host_sessions (token_hash, csrf, expires_at, who) VALUES (?,?,?,?)", (_hash_token(token), csrf, self.clock() + 8 * 3600, username))
             self.audit(username, "login_ok")
         return token, csrf
 
@@ -540,7 +605,7 @@ class Exam:
             return None
         with self.lock:
             row = self.db.execute("SELECT csrf, expires_at, who FROM host_sessions WHERE token_hash=?", (_hash_token(token),)).fetchone()
-        return (row["who"], row["csrf"]) if row and row["expires_at"] > time.time() else None
+        return (row["who"], row["csrf"]) if row and row["expires_at"] > self.clock() else None
 
     def host_accounts(self):
         with self.lock:
@@ -560,7 +625,7 @@ class Exam:
             exists = self.db.execute("SELECT 1 FROM hosts WHERE username=?", (username,)).fetchone()
             if not exists and self.db.execute("SELECT COUNT(*) n FROM hosts").fetchone()["n"] >= 30:
                 raise ExamError("There can be at most 30 host accounts.")
-            self.db.execute("INSERT INTO hosts (username, pw_hash, created_at) VALUES (?,?,?) ON CONFLICT(username) DO UPDATE SET pw_hash=excluded.pw_hash", (username, hash_password(password), time.time()))
+            self.db.execute("INSERT INTO hosts (username, pw_hash, created_at) VALUES (?,?,?) ON CONFLICT(username) DO UPDATE SET pw_hash=excluded.pw_hash", (username, hash_password(password), self.clock()))
             self.db.execute("DELETE FROM host_sessions WHERE who=?", (username,))
             self.audit("host", "account_password_set" if exists else "account_added", username)
         return {"ok": True, "created": not exists}
@@ -1036,7 +1101,7 @@ class Exam:
                 raise ExamError("The exam is not open.", 409)
             if sess["paused_at"]:
                 self._resume(sess)
-            now = time.time()
+            now = self.clock()
             for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
                 self._submit(row, min(now, row["deadline"]))
             self.db.execute("UPDATE sessions SET status='closed' WHERE id=?", (sess["id"],))
@@ -1168,7 +1233,7 @@ class Exam:
                 self.audit(student_id, "student_resumed")
             else:
                 ids = self._questions_for_student(sess)
-                now = time.time()
+                now = self.clock()
                 code = "".join(_rng.choice(CODE_ALPHABET) for _ in range(8))
                 cur = self.db.execute("INSERT INTO attempts (session_id, student_id, started_at, deadline, status, pos, q_started_at, token_hash, result_code) VALUES (?,?,?,?,?,?,?,?,?)",
                                       (sess["id"], student_id, now, now + sess["duration_min"] * 60, "active", 0, now, _hash_token(token), code))
@@ -1220,12 +1285,12 @@ class Exam:
                 return
             self._seen(row, {"left_window": True, "returned": False}.get(kind))
             if self.db.execute("SELECT COUNT(*) n FROM events WHERE attempt_id=?", (row["id"],)).fetchone()["n"] < 400:
-                self.db.execute("INSERT INTO events (attempt_id, at, type) VALUES (?,?,?)", (row["id"], time.time(), kind))
+                self.db.execute("INSERT INTO events (attempt_id, at, type) VALUES (?,?,?)", (row["id"], self.clock(), kind))
 
     def _now(self, session_id):
         """The exam clock: the real time, or the moment of the pause while the host has paused the exam."""
         paused = self.db.execute("SELECT paused_at FROM sessions WHERE id=?", (session_id,)).fetchone()["paused_at"]
-        return paused or time.time()
+        return paused or self.clock()
 
     def pause_exam(self):
         """Stop every student's timer, for example during a power or network fault. Answers stay saved."""
@@ -1235,14 +1300,14 @@ class Exam:
                 raise ExamError("The exam is not open.", 409)
             if sess["paused_at"]:
                 raise ExamError("The exam is already paused.", 409)
-            now = time.time()
+            now = self.clock()
             for row in self.db.execute("SELECT * FROM attempts WHERE session_id=? AND status='active'", (sess["id"],)).fetchall():
                 self._finalize_if_expired(row)          # anyone whose time ran out before the pause is finished first
             self.db.execute("UPDATE sessions SET paused_at=? WHERE id=?", (now, sess["id"]))
             self.audit("host", "exam_paused", sess["name"])
 
     def _resume(self, sess):
-        gap = max(0.0, time.time() - sess["paused_at"])
+        gap = max(0.0, self.clock() - sess["paused_at"])
         # everyone still writing gets back exactly the time the pause took, and the pause does not count as time on a question
         # (the start time moves too, so "time used" and the exam's length leave the pause out)
         self.db.execute("UPDATE attempts SET deadline=deadline+?, q_started_at=q_started_at+?, started_at=started_at+? WHERE session_id=? AND status='active'", (gap, gap, gap, sess["id"]))
@@ -1354,7 +1419,7 @@ class Exam:
     def _seen(self, row, away=None):
         if row["status"] == "active":
             p = self.presence.setdefault(row["id"], {"seen": 0.0, "away": False})
-            p["seen"] = time.time()
+            p["seen"] = self.clock()
             if away is not None:
                 p["away"] = bool(away)
 
@@ -1391,7 +1456,7 @@ class Exam:
                 self.db.execute("DELETE FROM answers WHERE attempt_id=? AND pos=?", (row["id"], pos))
                 return self._student_state(row)
             q = self.db.execute("SELECT q.points, q.correct, aq.perm, aq.seconds FROM attempt_questions aq JOIN questions q ON q.id=aq.question_id WHERE aq.attempt_id=? AND aq.pos=?", (row["id"], pos)).fetchone()
-            now = time.time()
+            now = self.clock()
             choice = int(q["perm"][choice])     # the student's screen may show the options in a different order
             ok = int(choice == q["correct"])
             self.db.execute("INSERT INTO answers (attempt_id, pos, choice, is_correct, points_awarded, answered_at, seconds) VALUES (?,?,?,?,?,?,?) "
@@ -1410,7 +1475,7 @@ class Exam:
             if pos != row["pos"] and not self._reachable(self._nav_rule(row["session_id"]), row["pos"], self._sections_of(row["id"])[1])[pos]:
                 raise ExamError("You cannot go back to that question in this exam.", 409)
             if pos != row["pos"]:
-                now = time.time()
+                now = self.clock()
                 self._leave_question(row, now)
                 self.db.execute("UPDATE attempts SET pos=?, q_started_at=? WHERE id=?", (pos, now, row["id"]))
                 row = self.db.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone()
@@ -1432,7 +1497,7 @@ class Exam:
         with self._tx():
             row = self._active(token)
             if row["status"] == "active":
-                row = self._submit(row, min(time.time(), row["deadline"]))
+                row = self._submit(row, min(self.clock(), row["deadline"]))
                 self.audit(row["student_id"], "student_submitted")
             return self._student_state(row)
 
@@ -1441,7 +1506,7 @@ class Exam:
         """What every student is doing right now, for the host's live monitoring screen. Read-only."""
         with self._tx():
             sess = self.session()
-            now = time.time()
+            now = self.clock()
             clock = sess["paused_at"] or now        # question and remaining times stand still while the exam is paused
             roster = self._roster(sess["id"])
             rows = [self._finalize_if_expired(r) for r in self.db.execute("SELECT * FROM attempts WHERE session_id=? ORDER BY student_id", (sess["id"],)).fetchall()]
@@ -1534,7 +1599,7 @@ class Exam:
                            "percent": round(100 * sum(i["is_correct"] for i in subset) / len(subset)) if subset else None})
         percent = round(100 * got / total, 1) if total else 0.0
         done = row["status"] == "submitted"
-        end = row["submitted_at"] if done else time.time()
+        end = row["submitted_at"] if done else self.clock()
         ranked = sorted(sec_list, key=lambda s: s["percent"])
         return {"id": row["id"], "student_id": row["student_id"], "name": roster.get(row["student_id"], ""), "result_code": row["result_code"],
                 "extra_minutes": row["extra_seconds"] // 60, "outcomes": outcomes, "flags": flags, "events": events, "status": row["status"], "started_at": row["started_at"], "submitted_at": row["submitted_at"],
@@ -1650,7 +1715,7 @@ class Exam:
                          "exam_questions": sum(sum(b["counts"]) for b in blueprint),
                          "exam_points": sum(c * p for b in blueprint for c, p in zip(b["counts"], POINT_LEVELS))},
                 "stats": stats, "sections": sec_avg, "levels": levels, "hardest": items[:5], "item_analysis": items,
-                "students": [{k: v for k, v in d.items() if k not in ("items", "events")} for d in details], "server_time": time.time()}
+                "students": [{k: v for k, v in d.items() if k not in ("items", "events")} for d in details], "server_time": self.clock()}
 
     def attempt(self, attempt_id):
         with self._tx():
@@ -1685,7 +1750,7 @@ class Exam:
             ov = self._overview(sess, details)
             self.audit("host", "excel_exported", sess["name"])
         slug = re.sub(r"[^A-Za-z0-9]+", "-", sess["name"]).strip("-")[:40] or "session"
-        return report_xlsx.build(ov, details), "%s_%s.xlsx" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+        return report_xlsx.build(ov, details), "%s_%s.xlsx" % (slug, time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock())))
 
     # ---------- export ----------
     def export(self, session_id=None):
@@ -1696,7 +1761,7 @@ class Exam:
             ov = self._overview(sess, details)
             self.audit("host", "exported", sess["name"])
         slug = re.sub(r"[^A-Za-z0-9]+", "-", sess["name"]).strip("-")[:40] or "session"
-        name = "%s_%s" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+        name = "%s_%s" % (slug, time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock())))
         folder = os.path.join(self.export_dir, name)
         n = 1
         while os.path.exists(folder) or os.path.exists(folder + ".zip"):     # two exports in the same second
@@ -1712,7 +1777,7 @@ class Exam:
                 w.writerows([[_csv_safe(c) for c in r] for r in rows])
 
         st = ov["stats"]
-        write("summary.csv", ["metric", "value"], [["session", sess["name"]], ["exported_at", time.strftime("%Y-%m-%d %H:%M:%S")], ["duration_min", sess["duration_min"]], ["pass_mark_percent", sess["pass_mark"]],
+        write("summary.csv", ["metric", "value"], [["session", sess["name"]], ["exported_at", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.clock()))], ["duration_min", sess["duration_min"]], ["pass_mark_percent", sess["pass_mark"]],
               ["questions_per_student", ov["bank"]["exam_questions"]], ["points_per_student", ov["bank"]["exam_points"]], ["questions_in_bank", ov["bank"]["questions"]]] +
               [[k, "" if v is None else v] for k, v in st.items() if k != "histogram"] + [["histogram_%d-%d" % (i * 10, i * 10 + 9 if i < 9 else 100), n] for i, n in enumerate(st["histogram"])])
         sec_names = [s["section"] for s in ov["sections"]]
@@ -1762,13 +1827,13 @@ class Exam:
             rows = self.db.execute("SELECT result_code FROM attempts WHERE student_id=?", (student_id,)).fetchall()
         if not code or not any(hmac.compare_digest(code, r["result_code"]) for r in rows):
             return None
-        body = "%s.%d" % (student_id, int(time.time()) + 2 * 3600)
+        body = "%s.%d" % (student_id, int(self.clock()) + 2 * 3600)
         return body + "." + self._sign(body)
 
     def results_student(self, token):
         try:
             student_id, expires, sig = (token or "").split(".")
-            ok = hmac.compare_digest(sig, self._sign("%s.%s" % (student_id, expires))) and int(expires) > time.time()
+            ok = hmac.compare_digest(sig, self._sign("%s.%s" % (student_id, expires))) and int(expires) > self.clock()
         except ValueError:
             ok = False
         if not ok:
@@ -1864,7 +1929,7 @@ class Exam:
             if not q:     # exam questions can never be checked this way
                 raise ExamError("Question not found.", 404)
             ok = int(choice == q["correct"])
-            self.db.execute("INSERT INTO practice_answers (student_id, at, section, outcome, points, is_correct) VALUES (?,?,?,?,?,?)", (student_id, time.time(), q["section"], q["outcome"], q["points"], ok))
+            self.db.execute("INSERT INTO practice_answers (student_id, at, section, outcome, points, is_correct) VALUES (?,?,?,?,?,?)", (student_id, self.clock(), q["section"], q["outcome"], q["points"], ok))
             return {"is_correct": bool(ok), "correct": q["correct"], "explanation": q["explanation"], "explanation_image": self._image_id(sess["id"], q["image_x"])}
 
     # ---------- pictures ----------
@@ -1906,13 +1971,13 @@ class Exam:
         """Copy the database and every export to the backup folder (for example a USB stick)."""
         if not self.backup_dir:
             raise ExamError("No backup folder is set. Start the server with --backup-dir (see the setup guide).", 409)
-        result = {"at": time.time(), "ok": False, "message": ""}
+        result = {"at": self.clock(), "ok": False, "message": ""}
         try:
             if not os.path.isdir(self.backup_dir):
                 raise OSError("the backup folder %s is not there. Is the USB stick plugged in?" % self.backup_dir)
             dest = os.path.join(self.backup_dir, "ee-exam-backup")
             os.makedirs(dest, exist_ok=True)
-            target = os.path.join(dest, "exam-%s.sqlite3" % time.strftime("%Y%m%d-%H%M%S"))
+            target = os.path.join(dest, "exam-%s.sqlite3" % time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock())))
             with self.lock:
                 copy = sqlite3.connect(target)
                 try:
