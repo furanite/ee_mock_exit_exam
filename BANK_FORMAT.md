@@ -47,6 +47,6 @@ The first row is the header. The first eight columns are required and must be in
 
 - Text is UTF-8. Put a cell in double quotes when it contains a comma; write a double quote inside a cell as two double quotes.
 - Up to 2000 questions per bank.
-- Formulas written as `$...$` are drawn as mathematics in the Pi version. The GitHub demo shows them as plain text.
+- Formulas written as `$...$` are drawn as mathematics in the Pi version and in the GitHub demo (question text and options). Write `\$` for a plain dollar sign.
 
 A ready-made example is `docs/samples/sample-bank.zip` on the `main` branch.

@@ -19,7 +19,7 @@ const QUESTIONS = [
   {s:0,p:2,t:'In the circuit shown, what is the voltage across R2 (between a and b)?',o:['4 V','6 V','8 V','12 V'],a:2,img:'samples/divider.png'},
   {s:0,p:2,t:'A 10 Ω resistor, a 20 mH inductor and a 50 µF capacitor are connected in series across a 120 V, 60 Hz supply. What is the magnitude of the current drawn from the supply?',o:['1.85 A','2.58 A','3.96 A','12.0 A'],a:1},
   {s:1,p:1,t:'What is the approximate forward voltage drop of a conducting silicon diode?',o:['0.3 V','0.7 V','1.4 V','5 V'],a:1},
-  {s:1,p:2,t:'An ideal inverting op-amp amplifier uses a 100 kΩ feedback resistor and a 10 kΩ input resistor. What is its voltage gain?',o:['−10','−0.1','+10','+11'],a:0},
+  {s:1,p:2,t:'An ideal inverting op-amp amplifier has $R_f = 100\\,\\text{k}\\Omega$ and $R_{in} = 10\\,\\text{k}\\Omega$. What is its voltage gain $A_v = -\\dfrac{R_f}{R_{in}}$?',o:['−10','−0.1','+10','+11'],a:0},
   {s:2,p:2,t:'A signal contains frequencies up to 4 kHz. What is the minimum sampling rate that avoids aliasing?',o:['2 kHz','4 kHz','8 kHz','16 kHz'],a:2},
   {s:3,p:1,t:'Which is the SI unit of magnetic flux density?',o:['Weber','Tesla','Henry','Ampere per metre'],a:1},
   {s:4,p:4,t:'What is the 8-bit two\'s complement representation of −37?',o:['1101 1011','1010 0101','1101 1010','0010 0101'],a:0},
@@ -150,6 +150,15 @@ function renderExam(){
 }
 
 // a question's optional picture: a file that ships with the demo, or one read from an uploaded ZIP (kept in this tab only)
+// text with formulas: anything between $...$ is typeset by the bundled KaTeX; everything else is escaped
+function rich(t){
+  const parts = String(t == null ? '' : t).replace(/\\\$/g,'\u0001').split(/(\$\$[^$]+\$\$|\$[^$\n]+\$)/g);
+  return parts.map((p,i) => {
+    if(i % 2 && window.katex){ const d = p.startsWith('$$');
+      try{ return katex.renderToString(p.slice(d?2:1, d?-2:-1).replace(/\u0001/g,'\\$'), {throwOnError:false, displayMode:d, trust:false, strict:'ignore', maxExpand:300}); }catch(_){} }
+    return esc(p).replace(/\u0001/g,'$').replace(/\n/g,'<br>');
+  }).join('');
+}
 const optPic=(q,i)=>q.oi&&q.oi[i]?`<img class="optimg" src="${esc(q.oi[i])}" alt="Picture for this option">`:'';
 const figure=q=>q.img?`<img class="qimg" src="${esc(q.img)}" alt="Figure for this question">`:'';
 function paintQuestion(animate){
@@ -157,8 +166,8 @@ function paintQuestion(animate){
   const fill=()=>{
     card.innerHTML = `<div class="qmeta"><span class="chip pts">${ic('bolt')} ${q.p} ${q.p>1?'points':'point'}</span><span class="chip neutral">${esc(ES[q.s])}</span><span class="sp"></span>
       <button type="button" class="tool navtool" data-act="nav" aria-label="Questions">${ic('one')} <span class="lbl">Questions</span> <b data-b="count"></b></button></div>
-    <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${esc(q.t)}</h1>${figure(q)}
-    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${esc(o)}${optPic(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
+    <h1 class="qtext"><span class="qno">${state.qi+1}.</span> ${rich(q.t)}</h1>${figure(q)}
+    <div class="opts" role="radiogroup" aria-label="Answer choices">${q.o.map((o,i)=>`<label class="opt${mine===i?' sel':''}" style="--i:${i}"><input type="radio" name="ans" value="${i}"${mine===i?' checked':''}><span class="letter">${'ABCD'[i]}</span><span class="txt">${rich(o)}${optPic(q,i)}</span><kbd>${'ABCD'[i]}</kbd><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.500 4.500L19 7.500"/></svg></span></label>`).join('')}</div>
     <div class="qfoot"><button class="btn ghost" data-act="prev">${ic('arrow','flip')} Previous</button>
       <span class="note" aria-live="polite">${ic('check')} <span><strong data-b="answered"></strong> answered · <strong data-b="left"></strong> left</span></span>
       <button class="btn" data-act="next"><span data-b="nextlabel"></span> <kbd>Enter</kbd>${ic('arrow','arrow')}</button></div>`;
@@ -412,7 +421,7 @@ function renderDash(){
   </div>
   <div class="card tablewrap qhard"><div class="qhard-head"><h2>${ic('target')} Questions students found hardest</h2><button class="linkbtn" id="qualityAll">See every question ${ic('arrow')}</button></div>
     <table><thead><tr><th>Question</th><th>Section</th><th>Points</th><th>Answered correctly</th><th>Most picked</th><th>Average time</th></tr></thead>
-    <tbody>${qStats().slice().sort((a,b)=>a.pct-b.pct).slice(0,5).map((q,i)=>`<tr style="--i:${i}"><td class="qcell"><b>Q${q.n}</b> ${esc(q.t)}</td><td>${esc(q.sec)}</td><td>${q.p}</td>
+    <tbody>${qStats().slice().sort((a,b)=>a.pct-b.pct).slice(0,5).map((q,i)=>`<tr style="--i:${i}"><td class="qcell"><b>Q${q.n}</b> ${rich(q.t)}</td><td>${esc(q.sec)}</td><td>${q.p}</td>
       <td><span class="mini"><i style="width:${q.pct}%"></i></span><b>${q.pct}%</b> <span class="muted">of ${q.shown}</span></td><td>${'ABCD'[q.top]}${q.top===q.a?' (correct)':` (correct is ${'ABCD'[q.a]})`}</td><td>${ms(q.secs)}</td></tr>`).join('')}</tbody></table></div>
   <div class="card tablewrap"><table><thead><tr><th>Student ID</th><th>Status</th><th>Score</th><th>Time used</th><th>Strongest</th><th>Weakest</th><th></th></tr></thead>
     <tbody>${STUDENTS.map((st,i)=>{const SN=st.secNames||SECTIONS,SP=st.secPct||st.sec,hi=SP.indexOf(Math.max(...SP)),lo=SP.indexOf(Math.min(...SP));
@@ -452,8 +461,8 @@ function openQuality(){
   const wrap=document.createElement('div'); wrap.id='drawerWrap';
   const card=q=>`<article class="qm${q.flags.length?' flagged':''}" data-sec="${esc(q.sec)}" data-pct="${q.pct}" data-n="${q.n}" data-flag="${q.flags.length?1:0}">
     <div class="qm-top"><span class="qm-n">Q${q.n}</span><span class="chip neutral">${esc(q.sec)}</span><span class="chip pts">${q.p} ${q.p===1?'point':'points'}</span>${q.flags.map(f=>`<span class="chip bad">${esc(f)}</span>`).join('')}</div>
-    <p class="qm-t">${esc(q.t)}</p>
-    <div class="qm-opts">${q.o.map((o,k)=>`<div class="qm-opt${k===q.a?' right':''}"><b>${'ABCD'[k]}</b><span class="qm-ot">${esc(o)}${optPic(q,k)}${k===q.a?' <em>correct</em>':''}</span><span class="qm-bar"><i style="width:${Math.round(q.picks[k]/Math.max(1,q.shown)*100)}%"></i></span><span class="qm-c">${q.picks[k]}</span></div>`).join('')}</div>
+    <p class="qm-t">${rich(q.t)}</p>
+    <div class="qm-opts">${q.o.map((o,k)=>`<div class="qm-opt${k===q.a?' right':''}"><b>${'ABCD'[k]}</b><span class="qm-ot">${rich(o)}${optPic(q,k)}${k===q.a?' <em>correct</em>':''}</span><span class="qm-bar"><i style="width:${Math.round(q.picks[k]/Math.max(1,q.shown)*100)}%"></i></span><span class="qm-c">${q.picks[k]}</span></div>`).join('')}</div>
     <div class="qm-stats"><div><span>Answered correctly</span><b>${q.pct}%</b></div><div><span>Students</span><b>${q.shown}</b></div><div><span>Average time</span><b>${ms(q.secs)}</b></div><div><span>Strong vs weak</span><b>${q.disc>0?'+':''}${q.disc.toFixed(2)}</b></div></div></article>`;
   wrap.innerHTML=`<div class="scrim"></div><aside class="drawer wide" role="dialog" aria-modal="true" aria-label="Question quality">
     <div class="dhead"><div><h2>Question quality</h2><span class="muted">How every question performed in this session. Sample numbers in this demo.</span></div>
