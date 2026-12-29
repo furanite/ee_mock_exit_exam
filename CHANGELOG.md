@@ -6,6 +6,7 @@ The version number is shown under the author's name.
 - The header says "Author" instead of "Made by", and shows the version number.
 - Allowed students: the host can limit sign-in to a list of student IDs.
 - Pictures in answer options: the bank columns image_a to image_d are read and shown. The explanation_image column is accepted.
+- Direct links: the address now carries the theme, logo and view (for example #theme=H&logo=C&view=host), and "Copy link to this view" in the demo controls copies it.
 - Formulas: text between $...$ in a question or an option is drawn as mathematics, as in the Pi version (KaTeX, bundled).
 - Fonts are now part of the demo itself, so it looks the same with no internet and nothing is requested from Google.
 - The question extractor (Word and PDF papers to a question bank) is linked from the Question bank screen.

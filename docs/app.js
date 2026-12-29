@@ -49,6 +49,23 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 const state = {theme:'A', view:'student', screen:'login', sid:'', qi:0, answers:[], left:EXAM_SECONDS, calcOpen:true, hostIn:false, preview:false};
 let tick = null;
 
+/* ---------- direct links: #theme=H&logo=C&view=host opens the demo that way ---------- */
+function linkParams(){ const out={}; location.hash.replace(/^#/,'').split('&').forEach(kv=>{ const i=kv.indexOf('='); if(i>0) try{ out[kv.slice(0,i)]=decodeURIComponent(kv.slice(i+1)); }catch(_){} }); return out; }
+let linkReady=false;
+function syncLink(patch){
+  if(!linkReady) return;
+  const p=Object.assign(linkParams(),{theme:state.theme,view:state.view},patch||{});
+  const h='#'+['theme','logo','view'].filter(k=>p[k]).map(k=>k+'='+encodeURIComponent(p[k])).join('&');
+  try{ history.replaceState(null,'',h); }catch(_){}
+}
+window.syncLink=syncLink; window.linkParams=linkParams;
+window.addEventListener('hashchange',()=>{ const p=linkParams();
+  if(p.theme&&p.theme!==state.theme&&THEMES.some(t=>t.id===p.theme)){applyTheme(p.theme);replayCharts();}
+  if(p.logo&&window.applyLogo) applyLogo(p.logo);
+  if((p.view==='host'||p.view==='student')&&p.view!==state.view&&!(state.view==='student'&&state.screen==='exam')) setView(p.view); });
+$('#copyLink').onclick=()=>{ syncLink(); const u=location.href;
+  (navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>toast(`${ic('check')} Link copied. It opens the demo with this theme, logo and view.`),()=>toast('Copy was blocked. Copy the address from the address bar instead.')); };
+
 /* ---------- theme + view switching ---------- */
 function applyTheme(id){
   const t = THEMES.find(x=>x.id===id) || THEMES[0];
@@ -58,6 +75,7 @@ function applyTheme(id){
   t.side ? b.dataset.side = t.side : delete b.dataset.side;
   t.banner ? b.dataset.banner = t.banner : delete b.dataset.banner;
   $$('#themeChips button').forEach(x=>x.setAttribute('aria-pressed', x.dataset.id===t.id));
+  syncLink();
 }
 $('#themeChips').innerHTML = THEMES.map(t=>`<button data-id="${t.id}" aria-pressed="false">${t.name}</button>`).join('');
 $('#themeChips').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){applyTheme(b.dataset.id); replayCharts();}});
@@ -65,6 +83,7 @@ function setView(v){
   if(state.preview){state.preview=false;state.screen='login';clearInterval(tick);}
   state.view=v;
   $('#vStudent').setAttribute('aria-pressed',v==='student'); $('#vHost').setAttribute('aria-pressed',v==='host');
+  syncLink();
   render();
 }
 $('#vStudent').onclick=()=>setView('student'); $('#vHost').onclick=()=>setView('host');
@@ -747,7 +766,9 @@ function initBank(){ // built-in bank = the seven starter questions plus the sam
   BANK=QUESTIONS.concat(extra.qs.map(q=>({...q,s:SECTIONS.indexOf(extra.secs[q.s])})).filter(q=>q.s>=0));
   BP=defaultBP(true); EQ=BANK;
 }
-function start(d){ const ve=document.getElementById('ver'); if(ve) ve.textContent='Demo version '+VERSION; initBank(); if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); }
+function start(d){ const ve=document.getElementById('ver'); if(ve) ve.textContent='Demo version '+VERSION; initBank(); const lp=linkParams();
+  if(THEMES.some(t=>t.id===lp.theme)) state.theme=lp.theme; if(lp.view==='host'||lp.view==='student') state.view=lp.view;
+  if(d&&d.theme) state.theme=d.theme; if(d&&d.view) state.view=d.view; applyTheme(state.theme); setView(state.view); linkReady=true; syncLink(); }
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot) hot.snapshot(()=>({theme:state.theme,view:state.view}));
 if(hot&&hot.ready) hot.ready(start); else start({});

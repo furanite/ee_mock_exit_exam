@@ -73,10 +73,17 @@
     slot.hidden = !l.svg;
     chips.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === l.id));
     try { localStorage.setItem('demoLogo', l.id); } catch(e) {}
+    if (ready && window.syncLink) window.syncLink({logo: l.id});
   }
+  let ready = false;
+  window.applyLogo = applyLogo;
   chips.innerHTML = LOGOS.map(l => `<button data-id="${l.id}" aria-pressed="false">${l.name}</button>`).join('');
   chips.addEventListener('click', e => { const b = e.target.closest('button'); if (b) applyLogo(b.dataset.id); });
   let saved = null;
   try { saved = localStorage.getItem('demoLogo'); } catch(e) {}
-  applyLogo(saved || 'A');
+  const linked = window.linkParams ? window.linkParams().logo : null;
+  applyLogo(LOGOS.some(l => l.id === linked) ? linked : saved || 'A');
+  ready = true;
+  const shown = chips.querySelector('button[aria-pressed=true]');
+  if (window.syncLink && shown) window.syncLink({logo: shown.dataset.id});
 })();
