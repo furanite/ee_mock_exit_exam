@@ -1,0 +1,662 @@
+{
+ "about": "Shared bank-reading checks. Made by tests/make_bank_cases.py from the Pi's reader. Do not edit by hand.",
+ "cases": [
+  {
+   "name": "three good questions",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b\nDigital Systems,4,\"Two's complement of -37, in 8 bits?\",1101 1011,1010 0101,1101 1010,0010 0101,A\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics",
+    "Digital Systems"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ],
+    [
+     "Digital Systems",
+     4,
+     "Two's complement of -37, in 8 bits?",
+     [
+      "1101 1011",
+      "1010 0101",
+      "1101 1010",
+      "0010 0101"
+     ],
+     0
+    ]
+   ]
+  },
+  {
+   "name": "Windows line endings and a byte order mark",
+   "csv": "﻿section,points,question,option_a,option_b,option_c,option_d,correct\r\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\r\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b\r\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "header in capitals with spaces",
+   "csv": "Section, Points ,QUESTION,Option_A,option_b,option_c,option_d,Correct\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "quotes, commas and a line break inside a cell",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,2,\"He said \"\"V = IR\"\",\nthen left.\",\"1, 2\",\"3, 4\",5,6,C\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     2,
+     "He said \"V = IR\",\nthen left.",
+     [
+      "1, 2",
+      "3, 4",
+      "5",
+      "6"
+     ],
+     2
+    ]
+   ]
+  },
+  {
+   "name": "symbols and a formula",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nElectromagnetics,2,\"A 10 Ω load with $Z_0 = 50\\,\\Omega$ and 20 µF\",−1,+1,½,∞,D\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Electromagnetics"
+   ],
+   "questions": [
+    [
+     "Electromagnetics",
+     2,
+     "A 10 Ω load with $Z_0 = 50\\,\\Omega$ and 20 µF",
+     [
+      "−1",
+      "+1",
+      "½",
+      "∞"
+     ],
+     3
+    ]
+   ]
+  },
+  {
+   "name": "spaces around every cell",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\n  Circuits , 1 ,  What is 1+1?  , 1 , 2 , 3 , 4 ,  b \n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is 1+1?",
+     [
+      "1",
+      "2",
+      "3",
+      "4"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "blank lines between rows",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\n\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\n\n\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b\n\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "empty trailing columns from a spreadsheet",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,,,\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,,,\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b,,\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "all optional columns",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,image,outcome,explanation,practice,image_a,image_b,image_c,image_d,explanation_image\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,,SO1,Because R = V/I.,,,,,,\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b,,,,,,,,,\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "optional columns in another order",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,practice,outcome\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,no,SO2\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b,,\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "practice rows are left out of the exam",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,practice\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,yes\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b,\nDigital Systems,4,\"Two's complement of -37, in 8 bits?\",1101 1011,1010 0101,1101 1010,0010 0101,A,TRUE\n",
+   "errors": [],
+   "practice": 2,
+   "sections": [
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "sections keep the order they first appear in",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nDigital Systems,4,\"Two's complement of -37, in 8 bits?\",1101 1011,1010 0101,1101 1010,0010 0101,A\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\nDigital Systems,4,\"Two's complement of -38, in 8 bits?\",1101 1011,1010 0101,1101 1010,0010 0101,A\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b\n",
+   "errors": [],
+   "practice": 0,
+   "sections": [
+    "Digital Systems",
+    "Circuits",
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Digital Systems",
+     4,
+     "Two's complement of -37, in 8 bits?",
+     [
+      "1101 1011",
+      "1010 0101",
+      "1101 1010",
+      "0010 0101"
+     ],
+     0
+    ],
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Digital Systems",
+     4,
+     "Two's complement of -38, in 8 bits?",
+     [
+      "1101 1011",
+      "1010 0101",
+      "1101 1010",
+      "0010 0101"
+     ],
+     0
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "empty file",
+   "csv": "",
+   "errors": [
+    "The file is empty."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "header only",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\n",
+   "errors": [
+    "The file has a header but no questions."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "wrong header",
+   "csv": "topic,marks,question,a,b,c,d,answer\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\n",
+   "errors": [
+    "Row 1: the header row must start with: section,points,question,option_a,option_b,option_c,option_d,correct and may then have any of: image, outcome, explanation, practice, image_a, image_b, image_c, image_d, explanation_image."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "unknown extra column",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,difficulty\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,hard\n",
+   "errors": [
+    "Row 1: the header row must start with: section,points,question,option_a,option_b,option_c,option_d,correct and may then have any of: image, outcome, explanation, practice, image_a, image_b, image_c, image_d, explanation_image."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "the same optional column twice",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,outcome,outcome\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,a,b\n",
+   "errors": [
+    "Row 1: the header row must start with: section,points,question,option_a,option_b,option_c,option_d,correct and may then have any of: image, outcome, explanation, practice, image_a, image_b, image_c, image_d, explanation_image."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "points that are not 1, 2 or 4",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,3,Q?,a,b,c,d,A\nCircuits,0,Q2?,a,b,c,d,A\nCircuits,two,Q3?,a,b,c,d,A\nCircuits,1.0,Q4?,a,b,c,d,A\n",
+   "errors": [
+    "Row 2: points must be 1, 2 or 4.",
+    "Row 3: points must be 1, 2 or 4.",
+    "Row 4: points must be 1, 2 or 4.",
+    "Row 5: points must be 1, 2 or 4."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "missing question or option",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,,a,b,c,d,A\nCircuits,1,Q?,a,,c,d,A\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\n",
+   "errors": [
+    "Row 2: the question and all four options are required.",
+    "Row 3: the question and all four options are required."
+   ],
+   "practice": 0,
+   "sections": [
+    "Circuits"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "correct answer that is not A to D",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,Q?,a,b,c,d,E\nCircuits,1,Q2?,a,b,c,d,AB\nCircuits,1,Q3?,a,b,c,d,\nCircuits,1,Q4?,a,b,c,d,2\n",
+   "errors": [
+    "Row 2: correct must be A, B, C or D.",
+    "Row 3: correct must be A, B, C or D.",
+    "Row 4: correct must be A, B, C or D.",
+    "Row 5: correct must be A, B, C or D."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "too few and too many columns",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,Q?,a,b,c,A\nCircuits,1,Q2?,a,b,c,d,A,extra\n",
+   "errors": [
+    "Row 2: expected 8 columns, found 7.",
+    "Row 3: expected 8 columns, found 9."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "empty section and a section name that is too long",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\n,1,Q?,a,b,c,d,A\nSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS,1,Q2?,a,b,c,d,A\nSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS,1,Q3?,a,b,c,d,A\n",
+   "errors": [
+    "Row 2: section is empty or longer than 60 characters.",
+    "Row 3: section is empty or longer than 60 characters."
+   ],
+   "practice": 0,
+   "sections": [
+    "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+   ],
+   "questions": [
+    [
+     "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+     1,
+     "Q3?",
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     0
+    ]
+   ]
+  },
+  {
+   "name": "text that is too long",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq,a,b,c,d,A\nCircuits,1,Q2?,ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo,b,c,d,A\nCircuits,1,qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq,oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo,b,c,d,A\n",
+   "errors": [
+    "Row 2: text is too long.",
+    "Row 3: text is too long."
+   ],
+   "practice": 0,
+   "sections": [
+    "Circuits"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+     [
+      "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+      "b",
+      "c",
+      "d"
+     ],
+     0
+    ]
+   ]
+  },
+  {
+   "name": "a picture named in a plain CSV",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,image\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B,fig1.png\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b,\n",
+   "errors": [
+    "Row 2: this question names a picture (fig1.png). Put the CSV and the pictures in one ZIP file and upload the ZIP."
+   ],
+   "practice": 0,
+   "sections": [
+    "Electronics"
+   ],
+   "questions": [
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ]
+   ]
+  },
+  {
+   "name": "an option picture named in a plain CSV",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct,image_a\nCircuits,1,Which diagram?,,b,c,d,A,a.png\n",
+   "errors": [
+    "Row 2: this question names a picture (a.png). Put the CSV and the pictures in one ZIP file and upload the ZIP."
+   ],
+   "practice": 0,
+   "sections": [],
+   "questions": []
+  },
+  {
+   "name": "good and bad rows mixed",
+   "csv": "section,points,question,option_a,option_b,option_c,option_d,correct\nCircuits,1,\"What is the unit of resistance?\",Volt,Ohm,Farad,Henry,B\nCircuits,5,Bad points?,a,b,c,d,A\nElectronics,2,Forward drop of a silicon diode?,0.3 V,0.7 V,1.4 V,5 V,b\nCircuits,1,Bad answer?,a,b,c,d,Z\nDigital Systems,4,\"Two's complement of -37, in 8 bits?\",1101 1011,1010 0101,1101 1010,0010 0101,A\n",
+   "errors": [
+    "Row 3: points must be 1, 2 or 4.",
+    "Row 5: correct must be A, B, C or D."
+   ],
+   "practice": 0,
+   "sections": [
+    "Circuits",
+    "Electronics",
+    "Digital Systems"
+   ],
+   "questions": [
+    [
+     "Circuits",
+     1,
+     "What is the unit of resistance?",
+     [
+      "Volt",
+      "Ohm",
+      "Farad",
+      "Henry"
+     ],
+     1
+    ],
+    [
+     "Electronics",
+     2,
+     "Forward drop of a silicon diode?",
+     [
+      "0.3 V",
+      "0.7 V",
+      "1.4 V",
+      "5 V"
+     ],
+     1
+    ],
+    [
+     "Digital Systems",
+     4,
+     "Two's complement of -37, in 8 bits?",
+     [
+      "1101 1011",
+      "1010 0101",
+      "1101 1010",
+      "0010 0101"
+     ],
+     0
+    ]
+   ]
+  }
+ ]
+}

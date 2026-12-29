@@ -3,6 +3,8 @@
 The version number is shown under the author's name.
 
 ## 1.6.0 (29 December 2026)
+- Automatic checks: 15 browser checks of the demo (tests/demo.test.js) run on GitHub after every change, in Chromium, Firefox and WebKit.
+- The bank reader now agrees with the Raspberry Pi version on 26 shared cases (tests/bank-cases.json). Two differences were fixed: points written as 1.0 are refused, and a file with only a header row is reported.
 - Guided tour: offered on the first visit and from "Take the tour" in the demo controls. Thirteen short steps point at the themes, the two views, the question bank, the settings, question quality, live monitoring and the downloads. It works with the keyboard and can be skipped.
 - Sample downloads on the host dashboard: the Excel report and the full export ZIP, made by the Raspberry Pi version from a made-up session of 32 pretend students. A 40-question sample CSV with formulas is on the Question bank screen.
 - Live monitoring is now inside the host dashboard and is the same screen as on the Raspberry Pi, driven by pretend students. The separate mockup page now leads there, and a link with #view=host&show=live opens it directly.

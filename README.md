@@ -24,6 +24,17 @@ Open `docs/index.html` in a browser, or serve the folder:
 python3 -m http.server 8000 --directory docs
 ```
 
+## Automatic checks
+
+`tests/demo.test.js` opens the demo in a real browser and checks the sign-in, a full sitting, formulas, the bank upload and builder, the settings, live monitoring, direct links, the tour, the downloads and the layout in all nine themes. GitHub runs it after every change in Chromium, Firefox and WebKit (see the Actions tab). To run it yourself:
+
+```
+npm install --no-save playwright && npx playwright install chromium
+node tests/demo.test.js
+```
+
+`tests/bank-cases.json` holds bank files with the result every version must give. It is made by the Raspberry Pi version (`tests/make_bank_cases.py` on the `pi-app` branch) and must be the same file on both branches.
+
 ## Question bank CSV format
 
 ```

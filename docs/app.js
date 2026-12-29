@@ -579,7 +579,7 @@ function checkBank(text,pics){
   rows.slice(1).forEach((r,k)=>{ const n=k+2, c=r.map(x=>(x||'').trim());
     while(c.length>8&&c.length>head.length&&!c[c.length-1]) c.pop();
     if(c.length<8||c.length>head.length){errs.push(`Row ${n}: expected ${head.length} columns, found ${c.length}.`);return;}
-    const [sec,pts,t,a,b,cc,d,cor]=c; const p=Number(pts), ai='ABCD'.indexOf(cor.toUpperCase());
+    const [sec,pts,t,a,b,cc,d,cor]=c; const p=['1','2','4'].includes(pts)?+pts:NaN, ai='ABCD'.indexOf(cor.toUpperCase());
     const opt={}; extra.forEach((h,i)=>opt[h]=c[8+i]||'');
     if(!sec||sec.length>60){errs.push(`Row ${n}: section is empty or longer than 60 characters.`);return;}
     if(![1,2,4].includes(p)){errs.push(`Row ${n}: points must be 1, 2 or 4.`);return;}
@@ -599,6 +599,7 @@ function checkBank(text,pics){
     let si=secs.indexOf(sec); if(si<0){secs.push(sec);si=secs.length-1;}
     q.s=si; qs.push(q); });
   if(qs.length+practice>2000) errs.push('A bank can hold at most 2000 questions.');
+  if(!qs.length&&!practice&&!errs.length) errs.push('The file has a header but no questions.');
   return {errs,qs,secs,practice,pics:new Set(qs.flatMap(q=>[q.img,...(q.oi||[])]).filter(Boolean)).size};
 }
 /* ---------- reading a ZIP (one CSV plus pictures) in the browser, no library ---------- */
