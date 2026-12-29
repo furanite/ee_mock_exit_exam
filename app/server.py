@@ -118,6 +118,8 @@ def load_static():
 class App:
     def __init__(self, data_dir, backup_dir=None):
         self.exam = Exam(data_dir, backup_dir)
+        self.ca_cert = None         # bytes of the local CA certificate, offered at /ca.crt
+        self.cert_path = None
         self.update_key = None      # the public key that update packages must be signed with; None = updates off
         self.static = load_static()
         self.extractor = load_extractor()
@@ -276,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self, path):
         if path == "/host/extractor" or path.startswith("/host/extractor/"):
             return self._extractor(path)
+        if path == "/ca.crt" and self.app.ca_cert:       # the local certificate authority, so lab computers can be told to trust this Pi
+            return self._send(200, self.app.ca_cert, "application/x-x509-ca-cert", extra=[("Content-Disposition", 'attachment; filename="ee-exam-ca.crt"')])
         if path in ("/", "/host", "/results", "/practice"):
             path = "/index.html"
         entry = self.app.static.get(path)
@@ -562,6 +566,8 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         data = self.app.exam.health()
         data["https"] = bool(getattr(self.app, "https", False))
+        data["certificate_days_left"] = cert_days_left(self.app.cert_path, self.app.exam.clock())
+        data["ca_download"] = bool(self.app.ca_cert)
         data["update"] = self._update_info()
         self._json(200, data)
 
@@ -726,6 +732,58 @@ class ExamHTTPServer(ThreadingHTTPServer):
                 del self.open_by_ip[ip]
 
 
+def cert_days_left(path, now):
+    """Whole days until the HTTPS certificate runs out, or None when there is none or it cannot be read."""
+    if not path:
+        return None
+    try:
+        return int((ssl.cert_time_to_seconds(ssl._ssl._test_decode_cert(path)["notAfter"]) - now) // 86400)
+    except Exception:
+        return None
+
+
+class RedirectHandler(BaseHTTPRequestHandler):
+    """Plain HTTP on its own port: sends every visitor to the HTTPS address, and hands out the CA certificate."""
+    server_version, sys_version, protocol_version = "exam", "", "HTTP/1.1"
+    timeout = 10
+
+    def do_GET(self):
+        app, https_port = self.server.app, self.server.https_port
+        if urlsplit(self.path).path == "/ca.crt" and app.ca_cert:
+            body, headers = app.ca_cert, [("Content-Type", "application/x-x509-ca-cert"), ("Content-Disposition", 'attachment; filename="ee-exam-ca.crt"')]
+            status = 200
+        else:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") else ""
+            if not host or len(host) > 253 or not all(c.isalnum() or c in ".-" for c in host):
+                body, headers, status = b"Bad request", [("Content-Type", "text/plain")], 400
+            else:
+                path = self.path if self.path.startswith("/") and not self.path.startswith("//") and len(self.path) < 2000 and all(32 < ord(c) < 127 for c in self.path) else "/"
+                body, status = b"", 308
+                headers = [("Location", "https://%s%s%s" % (host, "" if https_port == 443 else ":%d" % https_port, path))]
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_HEAD = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+def start_redirect(host, port, app, https_port):
+    server = ThreadingHTTPServer((host, port), RedirectHandler)
+    server.daemon_threads = True
+    server.app, server.https_port = app, https_port
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def make_server(host, port, data_dir, cert=None, key=None, backup_dir=None):
     app = App(data_dir, backup_dir)
     handler = type("BoundHandler", (Handler,), {"app": app})
@@ -737,6 +795,7 @@ def make_server(host, port, data_dir, cert=None, key=None, backup_dir=None):
         # the handshake happens in each connection's own thread, so one slow client cannot hold up the rest
         server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         app.https = True
+        app.cert_path = cert
     server.app = app
     return server
 
@@ -749,6 +808,8 @@ def main():
     parser.add_argument("--backup-dir", help="folder for automatic backups, for example a mounted USB stick")
     parser.add_argument("--cert", help="certificate file; turns on HTTPS (use together with --key)")
     parser.add_argument("--key", help="private key file for --cert")
+    parser.add_argument("--redirect-port", type=int, help="with --cert: also listen for plain HTTP on this port and send visitors to HTTPS")
+    parser.add_argument("--ca-cert", help="certificate of the local authority that signed --cert; offered for download at /ca.crt")
     parser.add_argument("--update-key", help="file with the public key for signed offline updates (start through launch.py)")
     parser.add_argument("--check", action="store_true", help="load everything, then exit: used to try an update before it runs")
     args = parser.parse_args()
@@ -764,6 +825,14 @@ def main():
         server.app.update_key = updates.read_public_key(args.update_key)
         if not server.app.update_key:
             print("The update key file %s is missing or not valid; offline updates stay off." % args.update_key, file=sys.stderr, flush=True)
+    if args.ca_cert:
+        try:
+            with open(args.ca_cert, "rb") as fh:
+                server.app.ca_cert = fh.read(65536)
+        except OSError:
+            print("The CA certificate %s cannot be read." % args.ca_cert, file=sys.stderr, flush=True)
+    if args.redirect_port and args.cert:
+        start_redirect(args.host, args.redirect_port, server.app, args.port)
     if not server.app.exam.has_password():
         sys.exit("No host password is set. Run:  python3 app/manage.py set-password")
     print("EE Mock Exit Exam running on %s://%s:%d  (host screen: /host)" % ("https" if args.cert else "http", args.host, args.port), flush=True)

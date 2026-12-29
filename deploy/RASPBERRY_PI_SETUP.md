@@ -2,6 +2,34 @@
 
 The app needs only Python 3.9 or newer, which Raspberry Pi OS already includes. Nothing is downloaded at run time, so the Pi does not need internet access once the files are on it.
 
+## Quick install (recommended)
+
+Copy the unpacked repository (branch `pi-app`) to the Pi on a USB stick, open a terminal in that folder, and run:
+
+```
+sudo bash deploy/install.sh
+```
+
+It asks for the host password and does everything in sections 1 to 4 and 7 below: copies the app to `/opt`,
+creates the service user, makes an HTTPS certificate signed by a certificate authority that exists only on this
+Pi, names the Pi so it answers at `https://exam.local`, sets the time zone to Asia/Riyadh, and starts the
+service. It needs no internet, and it is safe to run again after copying a newer version.
+
+- `sudo bash deploy/install.sh --backup-dir /mnt/exam-backup` also turns on USB backups (section 8).
+- `sudo bash deploy/install.sh --no-https` installs with plain HTTP on port 8080.
+- To make the Pi its own Wi-Fi network, see section 11.
+
+After installing, sign in at `https://exam.local/host` (username `admin`), open **System health**, and correct
+the date and time if it says so. The Pi has no battery clock, so do this at the start of each exam day.
+
+**Browser warning.** Until a lab computer is told to trust this Pi's certificate authority, its browser shows a
+warning once; the connection is encrypted either way. To remove the warning, download the CA certificate on
+that computer from `http://exam.local/ca.crt` (also linked on System health) and install it as a trusted root
+(Windows: open the file, Install Certificate, Local Machine, Trusted Root Certification Authorities).
+The CA's private key stays in `/etc/ee-exam/ca` on the Pi, readable by root only.
+
+The sections below describe the same steps done by hand, and the options.
+
 ## 1. Copy the app to the Pi
 
 On a computer with internet, download this repository (branch `pi-app`) as a ZIP, copy it to the Pi by USB stick, and unpack it so the files are in `/opt/ee_mock_exit_exam`:
@@ -139,3 +167,21 @@ python3 tools/make_update.py build --key update-private.key --notes "What change
 This writes `ee-exam-update-<version>.zip`. Take it to the Pi's network on a USB stick, sign in as `admin`, open
 **System health**, choose the file, then **Apply and restart**. The exam must be closed. To go back, use
 **Remove updates** on the same screen: the Pi returns to the version installed in `/opt`.
+
+## 11. The Pi as its own Wi-Fi network (optional)
+
+For a small room with no network at all, the Pi can be the Wi-Fi access point. Students join the Wi-Fi and open
+`https://exam.local`. The network has no internet, and the Pi is told never to pass traffic on to any other network.
+
+```
+sudo bash deploy/setup-wifi.sh "EE-Exam" "a-wifi-password"
+sudo bash deploy/setup-wifi.sh --remove          # to undo it
+```
+
+Limits to know before using it for a class:
+
+- The Wi-Fi chip built into a Raspberry Pi serves roughly 10 to 20 devices well. For more students, use the lab's
+  wired network or a separate access point with the Pi plugged into it.
+- It needs Raspberry Pi OS Bookworm or newer (NetworkManager).
+- While it is an access point, the Pi cannot join another Wi-Fi network.
+- These two scripts could not be tried on a real Pi when they were written. Rehearse them before an exam day.
