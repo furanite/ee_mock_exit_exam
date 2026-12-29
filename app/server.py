@@ -484,6 +484,23 @@ class Handler(BaseHTTPRequestHandler):
         self._require_host(False)
         self._send(200, self.app.exam.bank_download(), "application/zip", extra=[("Content-Disposition", 'attachment; filename="question-bank.zip"')])
 
+    def _get_host_backups(self):
+        self._require_host(False)
+        self._json(200, self.app.exam.backups())
+
+    def _post_host_restore(self):
+        self._require_owner()
+        ip = self.client_address[0]
+        if self.app.host_fail_ip.blocked(ip):
+            raise ExamError("Too many wrong passwords. Wait 15 minutes.", 429)
+        data = self._json_body()
+        try:
+            self._json(200, self.app.exam.restore(data.get("name"), data.get("password")))
+        except ExamError as exc:
+            if exc.status == 403:
+                self.app.host_fail_ip.hit(ip)
+            raise
+
     def _get_host_health(self):
         self._require_host(False)
         data = self.app.exam.health()

@@ -1200,6 +1200,70 @@ class ClockAndHealth(Base):
         self.assertEqual(Client(self.port).post("/api/host/clock", {"now": time.time()})[0], 401)
 
 
+class RestoreFromBackup(Base):
+    def setUp(self):
+        super().setUp()
+        self.usb = tempfile.mkdtemp()
+        self.exam.backup_dir = self.usb
+        self.addCleanup(shutil.rmtree, self.usb, True)
+
+    def test_restore_brings_back_results_and_keeps_todays_passwords(self):
+        h = self.open_exam()
+        c, state = self.student("202100417")
+        while state["status"] == "active" and state["n"] < state["total"]:
+            _, state, _, _ = step(c, {"n": state["n"], "choice": 0})
+        c.post("/api/student/submit")
+        h.post("/api/host/close")
+        self.assertTrue(h.post("/api/host/backup")[1]["ok"])
+        listing = h.get("/api/host/backups")[1]
+        self.assertEqual((listing["configured"], len(listing["backups"])), (True, 1))
+        b = listing["backups"][0]
+        self.assertEqual((b["ok"], b["sessions"], b["attempts"], b["last_status"]), (True, 1, 1, "closed"))
+        # after the backup: a new session, a second host account and a new main password
+        h.post("/api/host/session", {"name": "Later work"})
+        h.post("/api/host/account", {"username": "dr.ahmed", "password": "a much longer password"})
+        self.exam.set_password("a brand new password")
+        h = Client(self.port)
+        self.assertEqual(h.post("/api/host/login", {"password": "a brand new password"})[0], 200)
+        h.csrf = h.post("/api/host/login", {"password": "a brand new password"})[1]["csrf"]
+        self.assertEqual(h.post("/api/host/restore", {"name": b["name"], "password": "wrong password"})[0], 403)
+        for bad in ("../exam.sqlite3", "exam-20260101-000000.sqlite3", "", None, "exam-20260101-000000.sqlite3/../x"):
+            self.assertEqual(h.post("/api/host/restore", {"name": bad, "password": "a brand new password"})[0], 404, bad)
+        status, data, _, _ = h.post("/api/host/restore", {"name": b["name"], "password": "a brand new password"})
+        self.assertEqual((status, data["session"]), (200, "Mock Exit Exam"), data)
+        ov = h.get("/api/host/overview")                                    # still signed in, with the old results back
+        self.assertEqual((ov[0], len(ov[1]["students"]), ov[1]["session"]["status"]), (200, 1, "closed"))
+        self.assertEqual(Client(self.port).post("/api/host/login", {"password": "a brand new password"})[0], 200)
+        self.assertEqual(Client(self.port).post("/api/host/login", {"username": "dr.ahmed", "password": "a much longer password"})[0], 200)
+        self.assertTrue(os.path.isfile(os.path.join(self.exam.data_dir, data["safety_copy"])))
+        # the frozen-answer protection is still in place after a restore
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.exam.db.execute("UPDATE answers SET choice=1")
+
+    def test_restore_is_refused_for_other_hosts_open_exams_and_bad_files(self):
+        h = self.host()
+        h.post("/api/host/backup")
+        name = h.get("/api/host/backups")[1]["backups"][0]["name"]
+        folder = os.path.join(self.usb, "ee-exam-backup")
+        with open(os.path.join(folder, "exam-20200101-000000.sqlite3"), "wb") as fh:
+            fh.write(b"this is not a database")
+        other = sqlite3.connect(os.path.join(folder, "exam-20200102-000000.sqlite3"))
+        other.execute("CREATE TABLE unrelated (x)")
+        other.commit(); other.close()
+        listing = {b["name"]: b["ok"] for b in h.get("/api/host/backups")[1]["backups"]}
+        self.assertEqual(listing, {name: True, "exam-20200101-000000.sqlite3": False, "exam-20200102-000000.sqlite3": False})
+        for bad in ("exam-20200101-000000.sqlite3", "exam-20200102-000000.sqlite3"):
+            self.assertEqual(h.post("/api/host/restore", {"name": bad, "password": PASSWORD})[0], 422)
+        h.post("/api/host/account", {"username": "helper", "password": "a much longer password"})
+        g = Client(self.port)
+        g.csrf = g.post("/api/host/login", {"username": "helper", "password": "a much longer password"})[1]["csrf"]
+        self.assertEqual(g.post("/api/host/restore", {"name": name, "password": PASSWORD})[0], 403)
+        self.assertEqual(Client(self.port).post("/api/host/restore", {"name": name, "password": PASSWORD})[0], 401)
+        h.post("/api/host/bank", raw=make_bank(2).encode())
+        h.post("/api/host/open")
+        self.assertEqual(h.post("/api/host/restore", {"name": name, "password": PASSWORD})[0], 409)
+
+
 class SignInCodesAndAccounts(Base):
     def test_exam_code_shown_by_the_invigilator(self):
         h = self.open_exam()

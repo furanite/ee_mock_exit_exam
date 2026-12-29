@@ -1997,6 +1997,106 @@ class Exam:
         return result
 
 
+    # ---------- restore ----------
+    BACKUP_NAME = re.compile(r"exam-\d{8}-\d{6}\.sqlite3\Z")
+    KEEP_META = ("host_password", "secret", "clock_offset", "last_backup")      # never taken from a backup
+
+    def _backup_file(self, name):
+        if not self.backup_dir:
+            raise ExamError("No backup folder is set. Start the server with --backup-dir (see the setup guide).", 409)
+        if not isinstance(name, str) or not self.BACKUP_NAME.match(name):
+            raise ExamError("Backup not found.", 404)
+        path = os.path.join(self.backup_dir, "ee-exam-backup", name)
+        if not os.path.isfile(path) or os.path.islink(path):
+            raise ExamError("Backup not found. Is the USB stick plugged in?", 404)
+        return path
+
+    @staticmethod
+    def _open_backup(path):
+        """Open a backup read-only and make sure it is a healthy database of this app."""
+        try:
+            src = sqlite3.connect("file:%s?mode=ro" % path.replace("?", "%3f").replace("#", "%23"), uri=True)
+            src.row_factory = sqlite3.Row
+            if src.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("damaged")
+            tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"sessions", "questions", "attempts", "answers", "meta"} <= tables:
+                raise sqlite3.DatabaseError("not an exam database")
+            return src
+        except sqlite3.Error:
+            raise ExamError("That backup file is damaged or is not a backup of this app. Choose another one.", 422)
+
+    def backups(self):
+        """The database copies in the backup folder, newest first, with what each one holds."""
+        if not self.backup_dir:
+            return {"configured": False, "backups": []}
+        dest, out = os.path.join(self.backup_dir, "ee-exam-backup"), []
+        try:
+            names = sorted((f for f in os.listdir(dest) if self.BACKUP_NAME.match(f)), reverse=True)[:30]
+        except OSError:
+            return {"configured": True, "backups": [], "message": "The backup folder cannot be read. Is the USB stick plugged in?"}
+        for name in names:
+            path = os.path.join(dest, name)
+            item = {"name": name, "bytes": os.path.getsize(path), "at": time.mktime(time.strptime(name[5:20], "%Y%m%d-%H%M%S")), "ok": False}
+            try:
+                src = self._open_backup(path)
+                try:
+                    last = src.execute("SELECT name, status FROM sessions ORDER BY id DESC LIMIT 1").fetchone()
+                    item.update(ok=True, sessions=src.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+                                attempts=src.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
+                                questions=src.execute("SELECT COUNT(*) FROM questions").fetchone()[0],
+                                last_session=last["name"] if last else "", last_status=last["status"] if last else "")
+                finally:
+                    src.close()
+            except ExamError:
+                pass
+            out.append(item)
+        return {"configured": True, "backups": out}
+
+    def restore(self, name, password, who=OWNER):
+        """Replace everything in the database with a backup. Host accounts and passwords stay as they are now,
+        and the database being replaced is first saved next to it, so a wrong restore can be undone."""
+        path = self._backup_file(name)
+        with self.lock:
+            if not isinstance(password, str) or not verify_password(password, self.get_meta("host_password") or DUMMY_HASH):
+                raise ExamError("That is not the main account's password.", 403)
+            if self.session()["status"] == "open":
+                raise ExamError("Close the exam before restoring a backup.", 409)
+            src = self._open_backup(path)
+            try:
+                stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
+                safety = os.path.join(self.data_dir, "before-restore-%s.sqlite3" % stamp)
+                copy = sqlite3.connect(safety)
+                try:
+                    self.db.backup(copy)
+                finally:
+                    copy.close()
+                os.chmod(safety, 0o600)
+                for old in sorted(f for f in os.listdir(self.data_dir) if f.startswith("before-restore-") and f.endswith(".sqlite3"))[:-3]:
+                    os.remove(os.path.join(self.data_dir, old))
+                hosts = [tuple(r) for r in self.db.execute("SELECT username, pw_hash, created_at FROM hosts")]
+                sessions = [tuple(r) for r in self.db.execute("SELECT token_hash, csrf, expires_at, who FROM host_sessions")]
+                meta = [(k, self.get_meta(k)) for k in self.KEEP_META]
+                src.backup(self.db)
+            finally:
+                src.close()
+            self.db.executescript(SCHEMA)         # the backup may come from an older version
+            self._migrate()
+            with self._tx():
+                self.db.execute("DELETE FROM hosts")
+                self.db.executemany("INSERT INTO hosts (username, pw_hash, created_at) VALUES (?,?,?)", hosts)
+                self.db.execute("DELETE FROM host_sessions")
+                self.db.executemany("INSERT INTO host_sessions (token_hash, csrf, expires_at, who) VALUES (?,?,?,?)", sessions)
+                for key, value in meta:
+                    if value is None:
+                        self.db.execute("DELETE FROM meta WHERE key=?", (key,))
+                    else:
+                        self.set_meta(key, value)
+                self.cohorts, self.presence = {}, {}
+                self.audit(who, "restored", "%s (the replaced database was saved as %s)" % (name, os.path.basename(safety)))
+            return {"ok": True, "safety_copy": os.path.basename(safety), "session": self.session()["name"]}
+
+
 class _Tx:
     """Serialise all database work and make each operation all-or-nothing."""
 
