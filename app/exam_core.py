@@ -13,9 +13,11 @@ import secrets
 import shutil
 import sqlite3
 import statistics
+import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from xml.etree import ElementTree
 
 POINT_LEVELS = (1, 2, 4)
@@ -346,9 +348,16 @@ def _is_xlsx(zf):
 def read_bank_upload(data):
     """Accepts a CSV file, an Excel (.xlsx) workbook, or a ZIP holding one CSV or Excel file plus pictures.
     Returns (questions, images, errors)."""
+    try:
+        return _read_bank_upload(data)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):      # damaged inside, locked with a password, or packed in an unusual way
+        return [], {}, ["The file is damaged or locked with a password. Open it, save it again without a password, and upload it again."]
+
+
+def _read_bank_upload(data):
     if not data.startswith(b"PK\x03\x04"):
         if data.startswith(b"\xd0\xcf\x11\xe0"):
-            return [], {}, ["This is an old Excel file (.xls). In Excel choose Save As and pick Excel Workbook (.xlsx) or CSV."]
+            return [], {}, ["This is an old Excel file (.xls) or a workbook locked with a password. In Excel remove the password if there is one, then choose Save As and pick Excel Workbook (.xlsx) or CSV."]
         questions, errors = parse_bank_csv(_decode_csv(data))
         return questions, {}, errors
     try:
@@ -2031,6 +2040,25 @@ class Exam:
         except sqlite3.Error:
             raise ExamError("That backup file is damaged or is not a backup of this app. Choose another one.", 422)
 
+    def _try_backup(self, src):
+        """Bring a copy up to date and read it, before the live database is touched: a file that only looks like a
+        backup must be refused while everything is still in place."""
+        with tempfile.TemporaryDirectory(prefix="trial-", dir=self.data_dir) as folder:
+            copy = sqlite3.connect(os.path.join(folder, "exam.sqlite3"))
+            trial = None
+            try:
+                src.backup(copy)
+                copy.close()
+                trial = Exam(folder)
+                trial.overview()
+                trial.library()
+            except (sqlite3.Error, ExamError, LookupError, TypeError, ValueError, AttributeError):
+                raise ExamError("That backup file is damaged or is not a backup of this app. Choose another one.", 422)
+            finally:
+                copy.close()
+                if trial:
+                    trial.db.close()
+
     def backups(self):
         """The database copies in the backup folder, newest first, with what each one holds."""
         if not self.backup_dir:
@@ -2053,8 +2081,8 @@ class Exam:
                                 last_session=last["name"] if last else "", last_status=last["status"] if last else "")
                 finally:
                     src.close()
-            except ExamError:
-                pass
+            except (ExamError, sqlite3.Error):      # one file that cannot be read must not hide the others
+                item["ok"] = False
             out.append(item)
         return {"configured": True, "backups": out}
 
@@ -2082,6 +2110,7 @@ class Exam:
                 raise ExamError("Close the exam before restoring a backup.", 409)
             src = self._open_backup(path)
             try:
+                self._try_backup(src)
                 stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
                 safety = os.path.join(self.data_dir, "before-restore-%s.sqlite3" % stamp)
                 copy = sqlite3.connect(safety)

@@ -1633,6 +1633,37 @@ class HardeningTestRound(Base):
         time.sleep(0.5)
         self.assertNotIn("127.0.0.1", self.server.open_by_ip)      # every place is given back
 
+    def test_a_bank_that_is_locked_or_damaged_inside_is_refused_with_a_message(self):
+        h = self.host()
+        good = io.BytesIO()
+        with zipfile.ZipFile(good, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("questions.csv", make_bank())
+        for flag_local, flag_central, value in ((6, 8, 1), (8, 10, 99)):        # password flag; unknown compression method
+            data = bytearray(good.getvalue())
+            data[flag_local] = value
+            data[bytes(data).index(b"PK\x01\x02") + flag_central] = value
+            status, body = h.post("/api/host/bank", raw=bytes(data))[:2]
+            self.assertEqual((status, body["ok"]), (200, False))
+            self.assertIn("password", body["errors"][0])
+
+    def test_a_file_that_only_looks_like_a_backup_changes_nothing(self):
+        usb = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, usb, True)
+        self.exam.backup_dir = usb
+        h = self.host()
+        self.assertTrue(h.post("/api/host/backup")[1]["ok"])
+        fake = sqlite3.connect(os.path.join(usb, "ee-exam-backup", "exam-20200101-000000.sqlite3"))
+        for table in ("sessions", "questions", "attempts", "answers", "meta"):
+            fake.execute("CREATE TABLE %s (x)" % table)
+        fake.commit()
+        fake.close()
+        listing = h.get("/api/host/backups")[1]["backups"]
+        self.assertEqual([b["ok"] for b in listing], [True, False])
+        self.assertEqual(h.post("/api/host/restore", {"name": "exam-20200101-000000.sqlite3", "password": PASSWORD})[0], 422)
+        self.assertEqual(h.get("/api/host/overview")[0], 200)
+        self.assertEqual([f for f in os.listdir(self.exam.data_dir) if f.startswith("trial-")], [])
+
+
 
 if __name__ == "__main__":
     unittest.main()

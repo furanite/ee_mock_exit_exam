@@ -25,6 +25,8 @@ The version number is shown under the author's name on every screen.
 - Optional script that turns the Pi into its own Wi-Fi exam network (deploy/setup-wifi.sh).
 - Sign-in codes: an exam code for the room, and optional personal codes printed on slips, so one student cannot sign in as another.
 - Several host accounts under the main account "admin", and an activity log that names who did what.
+- Second test round. Fixed: a file that only looked like a backup could replace the results database and lock the host out (it is now tried on a copy first), and one such file hid the whole backup list; bank and update files that are locked with a password or damaged inside get a clear message; the plain-HTTP port limits connections per computer like the exam port does.
+- The installer shows the Pi's date and asks whether it is right before it makes the HTTPS certificate, because a certificate dated by a wrong clock expires early.
 
 ## 1.4.0 (24 December 2026)
 - Students can move back and forward between questions and change answers until they submit.

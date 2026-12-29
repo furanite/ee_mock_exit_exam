@@ -93,6 +93,18 @@ class Https(unittest.TestCase):
         self.assertIn(conn.getresponse().status, (400, 405, 501))                                 # nothing but GET is answered in plain HTTP
         conn.close()
 
+    def test_one_computer_cannot_use_up_the_plain_http_port(self):
+        import socket
+        import time
+        held = [socket.create_connection(("127.0.0.1", self.http_port), 5) for _ in range(60)]
+        try:
+            time.sleep(0.5)
+            self.assertLessEqual(self.redirect.open_by_ip.get("127.0.0.1", 0), self.redirect.max_per_ip)
+            self.assertEqual(self.server.open_by_ip.get("127.0.0.1", 0), 0)      # and the exam itself is not affected
+        finally:
+            for s in held:
+                s.close()
+
     def test_health_reports_the_certificate_and_cookies_are_secure(self):
         conn = self.https()
         conn.request("POST", "/api/host/login", body=json.dumps({"password": PASSWORD}), headers={"Content-Type": "application/json", "Origin": "https://localhost:%d" % self.port, "Host": "localhost:%d" % self.port})

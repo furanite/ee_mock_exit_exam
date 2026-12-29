@@ -81,6 +81,18 @@ if command -v timedatectl >/dev/null; then timedatectl set-timezone "$ZONE" || e
 if [ "$HTTPS" = "1" ]; then
   step "4/6 HTTPS certificate"
   command -v openssl >/dev/null || { echo "openssl is missing. Install it, or run again with --no-https." >&2; exit 1; }
+  # The certificate is dated from the Pi's clock, and a Pi without internet can be months behind.
+  if [ ! -f "$DATA/tls/cert.pem" ]; then
+    echo "The Pi's date and time now: $(date '+%A %d %B %Y, %H:%M')"
+    if [ -t 0 ]; then
+      printf 'Is that right (within a day)? [Y/n] '; read -r REPLY
+      case "$REPLY" in
+        n|N|no|No|NO) echo "Set the clock, for example:  sudo date -s \"2027-01-15 09:30\"   then run this installer again." >&2; exit 1 ;;
+      esac
+    else
+      echo "If that is wrong, set the clock (sudo date -s \"YYYY-MM-DD HH:MM\"), delete $DATA/tls and run this installer again."
+    fi
+  fi
   bash "$APP/deploy/make-cert.sh" "$ETC/ca" "$DATA/tls"
   LISTEN="--port 443 --cert $DATA/tls/cert.pem --key $DATA/tls/key.pem --ca-cert $DATA/tls/ca.crt --redirect-port 80"
   CAPS="CAP_NET_BIND_SERVICE"

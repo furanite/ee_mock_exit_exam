@@ -776,9 +776,12 @@ class RedirectHandler(BaseHTTPRequestHandler):
         pass
 
 
+class RedirectServer(ExamHTTPServer):
+    max_per_ip = 16      # shares the process with the exam, so it must not be a way around the limit there
+
+
 def start_redirect(host, port, app, https_port):
-    server = ThreadingHTTPServer((host, port), RedirectHandler)
-    server.daemon_threads = True
+    server = RedirectServer((host, port), RedirectHandler)
     server.app, server.https_port = app, https_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

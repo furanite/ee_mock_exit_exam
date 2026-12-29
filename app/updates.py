@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import zipfile
+import zlib
 
 import ed25519
 
@@ -93,7 +94,7 @@ def verify_package(data, public, newer_than):
             if hashlib.sha256(blob).hexdigest() != digest:
                 raise UpdateError("The file %s in the package is damaged." % path)
             files[path] = blob
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
         raise UpdateError("The file is damaged or is not an update package.")
     stated = re.search(rb'^VERSION = "([0-9.]+)"', files["app/exam_core.py"], re.M)
     if not stated or stated.group(1).decode() != manifest["version"]:
