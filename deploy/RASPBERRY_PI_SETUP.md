@@ -1,6 +1,6 @@
 # Raspberry Pi setup
 
-The app needs only Python 3.9 or newer, which Raspberry Pi OS already includes. Nothing is downloaded at run time, so the Pi does not need internet access once the files are on it.
+The app needs only Python, which Raspberry Pi OS already includes. Use Raspberry Pi OS Bookworm or newer (Python 3.11 or newer): those are the versions the automatic tests run on. Nothing is downloaded at run time, so the Pi does not need internet access once the files are on it.
 
 ## Quick install (recommended)
 

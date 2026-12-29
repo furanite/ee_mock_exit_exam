@@ -52,7 +52,7 @@ python3 app/server.py --host 127.0.0.1 --port 8080
 
 Students: http://127.0.0.1:8080/  Host: http://127.0.0.1:8080/host
 
-Run the tests with `python3 -m unittest discover -s tests`. A whole exam day in a real browser: `node tests/browser_smoke.js` (needs Playwright; see the top of that file). GitHub runs both after every change, on Python 3.9, 3.11 and 3.13 and in Chromium, Firefox and WebKit (Actions tab). Before the first real exam, rehearse on the Pi itself with `tools/load_test.py` (setup guide, section 12).
+Run the tests with `python3 -m unittest discover -s tests`. A whole exam day in a real browser: `node tests/browser_smoke.js` (needs Playwright; see the top of that file). GitHub runs both after every change, on Python 3.11, 3.13 and the newest release and in Chromium, Firefox and WebKit (Actions tab). Before the first real exam, rehearse on the Pi itself with `tools/load_test.py` (setup guide, section 12).
 
 ## Security
 

@@ -17,7 +17,7 @@ The version number is shown under the author's name on every screen.
 - Restore from a backup, on the System health screen: lists the backups on the USB stick with what each holds. Main account only, password asked again, never while an exam is open; passwords stay as they are and the replaced database is saved first.
 - Logo setting: the host can show one of eight product logos in the header (Exam settings). The default is no logo.
 - Offline updates: the main account can upload a signed update file on the System health screen. The Pi accepts only files signed by the maintainer (Ed25519), re-checks the update at every start, and falls back to the installed version if anything is wrong. Off until an update key is installed.
-- Automatic checks on GitHub after every change: the unit tests on Python 3.9, 3.11 and 3.13, and a whole exam day in a real browser (tests/browser_smoke.js) in Chromium, Firefox and WebKit.
+- Automatic checks on GitHub after every change: the unit tests on Python 3.11, 3.13 and the newest release, and a whole exam day in a real browser (tests/browser_smoke.js) in Chromium, Firefox and WebKit.
 - Shared bank cases (tests/bank-cases.json): 26 bank files with the result every version must give; the demo is tested against the same file.
 - Rehearsal tool (tools/load_test.py): simulates up to 250 students sitting the exam and reports how quickly the Pi answered. Steps in the setup guide, section 12.
 - One-command installer (deploy/install.sh) with HTTPS on by default: the Pi makes its own certificate authority, answers at https://exam.local, redirects plain HTTP, and offers the CA certificate for lab computers. System health shows when the certificate runs out.

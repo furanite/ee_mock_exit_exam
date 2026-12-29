@@ -1,5 +1,5 @@
 name: Pi app checks
-# Runs after every change to the Raspberry Pi version: the unit tests on three Python versions (the app uses only the
+# Runs after every change to the Raspberry Pi version: the unit tests on three Python versions (those of Raspberry Pi OS Bookworm and Trixie, and the newest) (the app uses only the
 # standard library), and a whole exam day in three browser engines: Chromium (Chrome, Edge), Firefox and WebKit (Safari).
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.9', '3.11', '3.13']
+        python: ['3.11', '3.13', '3.x']   # 3.11 is Raspberry Pi OS Bookworm, 3.13 is Trixie, 3.x is the newest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
