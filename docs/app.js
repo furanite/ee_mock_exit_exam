@@ -55,7 +55,7 @@ let linkReady=false;
 function syncLink(patch){
   if(!linkReady) return;
   const p=Object.assign(linkParams(),{theme:state.theme,view:state.view},patch||{});
-  const h='#'+['theme','logo','view'].filter(k=>p[k]).map(k=>k+'='+encodeURIComponent(p[k])).join('&');
+  const h='#'+['theme','logo','view','show'].filter(k=>p[k]).map(k=>k+'='+encodeURIComponent(p[k])).join('&');
   try{ history.replaceState(null,'',h); }catch(_){}
 }
 window.syncLink=syncLink; window.linkParams=linkParams;
@@ -80,6 +80,7 @@ function applyTheme(id){
 $('#themeChips').innerHTML = THEMES.map(t=>`<button data-id="${t.id}" aria-pressed="false">${t.name}</button>`).join('');
 $('#themeChips').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){applyTheme(b.dataset.id); replayCharts();}});
 function setView(v){
+  if(v!=='host'&&document.getElementById('liveWrap')) closeLive();
   if(state.preview){state.preview=false;state.screen='login';clearInterval(tick);}
   state.view=v;
   $('#vStudent').setAttribute('aria-pressed',v==='student'); $('#vHost').setAttribute('aria-pressed',v==='host');
@@ -388,7 +389,7 @@ function renderHostLogin(){
     <button class="btn" type="submit">Open dashboard ${ic('arrow','arrow')}</button>
     <span class="muted" style="font-size:13px">Demo: type anything. The real app checks a hashed password and locks out repeated wrong attempts.</span>
   </form></section>`;
-  $('#hostForm').addEventListener('submit',e=>{e.preventDefault(); if(!$('#hp').value){const c=$('#hostForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');return;} state.hostIn=true; render();});
+  $('#hostForm').addEventListener('submit',e=>{e.preventDefault(); if(!$('#hp').value){const c=$('#hostForm');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake');return;} state.hostIn=true; render(); if(linkParams().show==='live') openLive();});
 }
 // deterministic sample data
 function rng(seed){return()=>(seed=(seed*1664525+1013904223)%4294967296)/4294967296;}
@@ -419,7 +420,7 @@ function renderDash(){
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
     <button class="btn ghost" id="qualityBtn">${ic('target')} Question quality</button>
-    <a class="btn ghost" href="monitoring.html" style="text-decoration:none">${ic('users')} Live monitoring <span class="chip pts" style="padding:2px 8px">Mockup</span></a>
+    <button class="btn ghost" id="liveBtn">${ic('users')} Live monitoring</button>
     <button class="btn" id="dlBtn">${ic('download')} Download all results (ZIP)</button></div>
   <div class="kpis">
     ${kpi(0,'target','Average score',s.avg,`Median ${s.median}%`,1)}
@@ -449,7 +450,7 @@ function renderDash(){
       <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?esc(SN[hi]):'—'}</td><td>${st.done?esc(SN[lo]):'—'}</td>
       <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
   </section>`;
-  $('#builderBtn').onclick=openBuilder;
+  $('#builderBtn').onclick=openBuilder; $('#liveBtn').onclick=openLive;
   $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
   $('#bankBtn').onclick=openBank; $('#allowBtn').onclick=openAllowed; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
@@ -773,6 +774,92 @@ function showBank(name,res){
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
   const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); keptBlobs={}; kept=null; closeDrawer(); renderDash();
     keepBank(name).then(ok=>toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. ${ok?'It is kept in this browser, so a reload does not lose it.':'This browser could not keep it, so it will be gone after a reload.'} Set how many to use in Exam settings.`)); };
+}
+
+/* ---------- host: live monitoring, the same screen as the Raspberry Pi version, driven by pretend students ---------- */
+const LIVE = {writing:['Writing','ok'], away:['Away from window','away'], stuck:['Stuck on a question','stuck'], disconnected:['Disconnected','off'], submitted:['Submitted','done']};
+const ALERT = {left_window:'Left the exam window', returned:'Came back to the exam window', copy:'Tried to copy', submitted:'Submitted the exam', disconnected:'Lost the connection', reconnected:'Reconnected and carried on', stuck:'Has been on one question for over 4 minutes'};
+let liveTick = null, liveFilter = 'all', sim = null;
+const dur = s => s >= 3600 ? `${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}` : `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+// 24 pretend students part-way through the exam that Exam settings describes; each step moves the clock on by 15 seconds
+function newSim(){
+  const r = rng(11), total = Math.max(5, BP.flat().reduce((a,c)=>a+c,0)), bounds = []; let run = 0;
+  ES.forEach((_, s) => { run += BP[s].reduce((a,c)=>a+c,0); bounds.push(run); });
+  const students = Array.from({length:24}, (_, k) => { const q = Math.max(1, Math.min(total, Math.round(total*(.15+r()*.45))));
+    return {id:k+1, student_id:String(202100100+Math.floor(r()*900)+k*1000), question:q, answered:q-1, right:Math.round((q-1)*(.45+r()*.4)), on:Math.floor(r()*90), pace:45+r()*80, used:(q-1)*70+Math.floor(r()*300), st:'on', away:false, awayFor:0, left_window:0, stuckTold:false}; });
+  const a = students[5], b = students[9], c = students[14];
+  a.away = true; a.left_window = 1; b.st = 'off'; c.on = 275; c.pace = 900; c.stuckTold = true;
+  const now = Math.floor(Date.now()/1000);
+  return {r, total, bounds, students, now, alerts:[{at:now-4,student_id:c.student_id,type:'stuck'},{at:now-9,student_id:b.student_id,type:'disconnected'},{at:now-15,student_id:a.student_id,type:'left_window'}]};
+}
+function simStep(){
+  const S = sim, r = S.r; S.now += 15;
+  const tell = (x, type) => { S.alerts.unshift({at:S.now, student_id:x.student_id, type}); if(S.alerts.length > 40) S.alerts.pop(); };
+  S.students.forEach(x => {
+    if(x.st === 'done') return;
+    x.used += 15;
+    if(x.st === 'off'){ if(r() < .12){ x.st = 'on'; tell(x, 'reconnected'); } return; }
+    if(x.away){ x.awayFor += 15; if(r() < .4){ x.away = false; x.awayFor = 0; tell(x, 'returned'); } return; }
+    x.on += 15;
+    if(x.on >= x.pace*(.5+r())){ x.answered = Math.min(S.total, x.answered+1); if(r() < .64) x.right++; x.on = 0; x.stuckTold = false;
+      if(x.question >= S.total){ x.st = 'done'; tell(x, 'submitted'); return; } x.question++; }
+    if(x.on > 240 && !x.stuckTold){ x.stuckTold = true; tell(x, 'stuck'); }
+    const k = r();
+    if(k < .025){ x.away = true; x.left_window++; tell(x, 'left_window'); }
+    else if(k < .032) tell(x, 'copy');
+    else if(k < .038){ x.st = 'off'; tell(x, 'disconnected'); }
+  });
+  if(S.students.every(x => x.st === 'done')) sim = newSim(); // everyone finished: start the pretend session again
+}
+function liveData(){
+  const S = sim, stateOf = x => x.st === 'done' ? 'submitted' : x.st === 'off' ? 'disconnected' : x.away ? 'away' : x.on > 240 ? 'stuck' : 'writing';
+  const students = S.students.map(x => ({id:x.id, student_id:x.student_id, state:stateOf(x), question:x.question, total:S.total, answered:x.answered, section:ES[Math.max(0, S.bounds.findIndex(b => x.question <= b))] || '',
+    on_question_seconds:x.on, used_seconds:x.used, score_so_far:x.answered ? Math.round(x.right/x.answered*100) : null, left_window:x.left_window}));
+  const counts = {writing:0, away:0, stuck:0, disconnected:0, submitted:0}; students.forEach(x => counts[x.state]++);
+  return {students, counts, alerts:S.alerts};
+}
+function openLive(){
+  if($('#liveWrap')) return;
+  closeDrawer(true); if(!sim) sim = newSim();
+  const w = document.createElement('div'); w.id = 'liveWrap'; w.setAttribute('role','region'); w.setAttribute('aria-label','Live monitoring');
+  w.innerHTML = `<div class="live-top"><button class="btn ghost" id="liveBack">${ic('arrow','flip')} Back to dashboard</button><h1>Live monitoring</h1><span class="live"><i></i>Updating every 3 seconds</span><span class="sp"></span><span class="chip pts">Demo: pretend students, and the clock runs five times faster</span><span class="chip neutral">${ic('lock')} Read-only</span></div>
+    <div class="live-kpis" id="liveKpis"></div>
+    <div class="live-cols"><div><div class="live-bar"><div class="live-filters" id="liveFilters" role="group" aria-label="Show"></div></div><div class="live-grid" id="liveGrid"></div></div>
+      <aside class="card live-feed"><h2>Alerts as they happen</h2><ol id="liveFeed"></ol></aside></div>`;
+  document.body.appendChild(w); document.body.classList.add('live-open');
+  window.scrollTo(0,0); liveFit(); // the demo controls stay visible above it, so the theme can be changed while watching
+  $('#liveBack', w).onclick = closeLive; $('#liveBack', w).focus();
+  w.addEventListener('click', e => {
+    const f = e.target.closest('[data-lf]'); if(f){ liveFilter = f.dataset.lf; paintLive(); const b = $(`[data-lf="${liveFilter}"]`, w); if(b) b.focus(); return; }
+    const t = e.target.closest('[data-live]'); if(t) toast(`${ic('lock')} On the Raspberry Pi, this opens the student's read-only attempt, where the host can also give extra time or allow a new sign-in.`);
+  });
+  paintLive(); clearInterval(liveTick); liveTick = setInterval(() => { if(!$('#liveWrap')) return clearInterval(liveTick); if(document.hidden) return; simStep(); paintLive(); }, 3000);
+  syncLink({show:'live'});
+}
+function liveFit(){ const w=$('#liveWrap'), b=$('.demobar'); if(w&&b) w.style.top=b.offsetHeight+'px'; }
+window.addEventListener('resize',liveFit);
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && $('#liveWrap') && !$('#drawerWrap') && !$('#modalWrap')) closeLive(); });
+function closeLive(){ const w = $('#liveWrap'); clearInterval(liveTick); if(w){ w.remove(); document.body.classList.remove('live-open'); const b = $('#liveBtn'); if(b) b.focus(); } syncLink({show:''}); }
+function paintLive(){
+  const w = $('#liveWrap'); if(!w || !sim) return;
+  const d = liveData(), c = d.counts, all = d.students, active = all.filter(x => x.state !== 'submitted');
+  const avg = active.length ? Math.round(active.reduce((a,x) => a+x.answered, 0)/active.length) : 0, total = all[0].total;
+  $('#liveKpis').innerHTML = Object.keys(LIVE).map(k => `<div class="card lkpi s-${LIVE[k][1]}${c[k]?'':' zero'}"><span>${LIVE[k][0]}</span><b>${c[k]}</b></div>`).join('') + `<div class="card lkpi"><span>Average answered</span><b>${avg}<small> of ${total}</small></b></div>`;
+  const need = x => ['away','stuck','disconnected'].includes(x.state);
+  const filters = [['all','All students',all.length],['need','Needs attention',all.filter(need).length],['writing','Writing',c.writing],['submitted','Submitted',c.submitted]];
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.live : null;
+  $('#liveFilters').innerHTML = filters.map(([k,l,n]) => `<button type="button" data-lf="${k}" aria-pressed="${liveFilter===k}">${l} <b>${n}</b></button>`).join('');
+  const show = all.filter(x => liveFilter === 'all' || (liveFilter === 'need' ? need(x) : x.state === liveFilter));
+  $('#liveGrid').innerHTML = show.map(x => { const L = LIVE[x.state], done = x.state === 'submitted';
+    return `<button type="button" class="ltile s-${L[1]}" data-live="${x.id}" aria-label="Student ${esc(x.student_id)}, ${L[0]}">
+      <span class="lrow"><span class="lsid">${esc(x.student_id)}</span><span class="ldot" title="${L[0]}"></span></span>
+      <span class="lq">${done ? `Submitted · ${x.answered} of ${x.total} answered` : `<b>Question ${x.question} of ${x.total}</b> · ${esc(x.section)}`}</span>
+      <span class="lbar"><i style="width:${x.total ? x.answered/x.total*100 : 0}%"></i></span>
+      <span class="lstats"><span>${done ? 'Time used' : 'On this question'}<b>${dur(done ? x.used_seconds : x.on_question_seconds)}</b></span><span>Answered<b>${x.answered}</b></span><span>Score so far<b>${x.score_so_far == null ? '—' : x.score_so_far+'%'}</b></span></span>
+      <span class="lchips">${done ? '' : `<span class="lchip s-${L[1]}"><i></i>${L[0]}</span>`}${x.left_window ? `<span class="lchip s-away plain">Left window ×${x.left_window}</span>` : ''}</span></button>`; }).join('')
+    || '<p class="muted">No students match this filter.</p>';
+  if(focused){ const b = $(`[data-live="${focused}"]`, w); if(b) b.focus({preventScroll:true}); }
+  $('#liveFeed').innerHTML = d.alerts.map(a => `<li class="a-${a.type}"><time>${new Date(a.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time><span><b>${esc(a.student_id)}</b> ${ALERT[a.type]}</span></li>`).join('') || '<li class="muted">Nothing to report yet.</li>';
 }
 
 /* ---------- host: question bank builder (write questions on screen, then use them or download the file) ---------- */
