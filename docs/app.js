@@ -632,6 +632,10 @@ async function unzip(buf){
   return files;
 }
 let bankUrls=[];
+const blobOf=new Map(); // picture address -> the picture itself
+const picUrl=b=>{ const u=URL.createObjectURL(b); blobOf.set(u,b); return u; };
+const dropUrl=u=>{ URL.revokeObjectURL(u); blobOf.delete(u); };
+const blobAt=async u=>blobOf.get(u)||(await fetch(u)).blob();
 // returns the same result shape as checkBank; pictures become addresses that live only in this browser tab
 async function readBankZip(buf){
   const fail=m=>({errs:[m],qs:[],secs:[]}), made=[];
@@ -644,9 +648,9 @@ async function readBankZip(buf){
       if(!low.includes(base)) continue; // files the CSV does not name are ignored, as on the Pi
       if(!mime){ errs.push(`The picture ${f.name} is not a PNG, JPEG, GIF or WebP image.`); continue; }
       if(data.length>2*1024*1024){ errs.push(`The picture ${f.name} is larger than 2 MB.`); continue; }
-      const url=URL.createObjectURL(new Blob([data],{type:mime})); made.push(url); pics[base]=url; }
+      const url=picUrl(new Blob([data],{type:mime})); made.push(url); pics[base]=url; }
     const res=checkBank(text,pics); res.errs=errs.concat(res.errs); res.urls=made; return res;
-  }catch(err){ made.forEach(x=>URL.revokeObjectURL(x)); return fail(/ZIP/.test(err.message)?err.message:'The ZIP file is damaged.'); }
+  }catch(err){ made.forEach(dropUrl); return fail(/ZIP/.test(err.message)?err.message:'The ZIP file is damaged.'); }
 }
 /* ---------- the uploaded bank is kept in this browser (IndexedDB), so reloading the page does not lose it ---------- */
 const keep = {
@@ -659,8 +663,9 @@ const picUrls=qs=>[...new Set(qs.flatMap(q=>[q.img,...(q.oi||[])]).filter(u=>typ
 async function keepBank(name){
   if(builtinBank) return false;
   try{
-    const blobs={}; for(const u of picUrls(BANK)) blobs[u]=keptBlobs[u]||await (await fetch(u)).blob();
-    const rec={v:1,name:name||(kept&&kept.name)||'uploaded file',saved:Date.now(),secs:ES,qs:BANK,bp:BP,blobs};
+    // pictures are stored as plain bytes plus their type: some browsers (Safari) cannot always store a Blob
+    const blobs={}, bytes={}; for(const u of picUrls(BANK)){ const b=keptBlobs[u]||await blobAt(u); blobs[u]=b; bytes[u]={type:b.type,data:await b.arrayBuffer()}; }
+    const rec={v:1,name:name||(kept&&kept.name)||'uploaded file',saved:Date.now(),secs:ES,qs:BANK,bp:BP,blobs:bytes};
     await keep.set('bank',rec); keptBlobs=blobs; kept={name:rec.name,saved:rec.saved}; return true;
   }catch(_){ kept=null; return false; }
 }
@@ -668,9 +673,9 @@ async function restoreBank(){
   let rec; try{ rec=await keep.get('bank'); }catch(_){ return false; }
   const okQ=q=>q&&Number.isInteger(q.s)&&[1,2,4].includes(q.p)&&typeof q.t==='string'&&Array.isArray(q.o)&&q.o.length===4&&[0,1,2,3].includes(q.a);
   if(!rec||rec.v!==1||!Array.isArray(rec.secs)||!rec.secs.length||!Array.isArray(rec.qs)||!rec.qs.length||!rec.qs.every(okQ)||rec.qs.some(q=>q.s<0||q.s>=rec.secs.length)) return false;
-  const map={}, blobs={}; for(const [old,b] of Object.entries(rec.blobs||{})){ if(b instanceof Blob){ const u=URL.createObjectURL(b); map[old]=u; blobs[u]=b; } }
+  const map={}, blobs={}; for(const [old,v] of Object.entries(rec.blobs||{})){ const b=v instanceof Blob?v:v&&v.data instanceof ArrayBuffer&&PIC_EXT[v.type]?new Blob([v.data],{type:v.type}):null; if(b){ const u=picUrl(b); map[old]=u; blobs[u]=b; } }
   const swap=u=>u&&u.startsWith('blob:')?(map[u]||''):u;
-  bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=Object.values(map); keptBlobs=blobs;
+  bankUrls.forEach(dropUrl); bankUrls=Object.values(map); keptBlobs=blobs;
   BANK=rec.qs.map(q=>Object.assign({},q,q.img?{img:swap(q.img)}:{},q.oi?{oi:q.oi.map(swap)}:{})); ES=rec.secs.map(String); builtinBank=false;
   const full=defaultBP(false), bp=rec.bp;
   BP=Array.isArray(bp)&&bp.length===ES.length&&bp.every((r,s)=>Array.isArray(r)&&r.length===3&&r.every((n,k)=>Number.isInteger(n)&&n>=0&&n<=full[s][k]))&&bp.flat().some(n=>n>0)?bp:full;
@@ -678,7 +683,7 @@ async function restoreBank(){
 }
 async function forgetBank(){
   try{ await keep.del('bank'); }catch(_){}
-  bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=[]; keptBlobs={}; kept=null; builtinBank=true; ES=SECTIONS.slice(); initBank();
+  bankUrls.forEach(dropUrl); bankUrls=[]; keptBlobs={}; kept=null; builtinBank=true; ES=SECTIONS.slice(); initBank();
 }
 /* ---------- host: allowed students (only these IDs can sign in) ---------- */
 let ALLOWED_TEXT='';
@@ -776,7 +781,7 @@ function showBank(name,res){
     ${res.errs.length?`<ul class="errs">${res.errs.slice(0,8).map(e=>`<li>${esc(e)}</li>`).join('')}${res.errs.length>8?`<li>and ${res.errs.length-8} more</li>`:''}</ul>`:''}
     ${res.qs.length?`<div class="tablewrap" style="padding:0"><table class="small"><thead><tr><th>Section</th><th>1 pt</th><th>2 pt</th><th>4 pt</th><th>Points</th><th>Share of exam</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
-  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); keptBlobs={}; kept=null; closeDrawer(); renderDash();
+  const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(dropUrl); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); keptBlobs={}; kept=null; closeDrawer(); renderDash();
     keepBank(name).then(ok=>toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. ${ok?'It is kept in this browser, so a reload does not lose it.':'This browser could not keep it, so it will be gone after a reload.'} Set how many to use in Exam settings.`)); };
 }
 
@@ -937,7 +942,7 @@ function openBuilder(){
   f('bPic').onchange=async e=>{ const file=e.target.files[0]; e.target.value=''; if(!file) return;
     if(file.size>2*1024*1024) return err('The picture is larger than 2 MB.');
     const mime=picType(new Uint8Array(await file.slice(0,16).arrayBuffer())); if(!mime) return err('The picture must be a PNG, JPEG, GIF or WebP image.');
-    const url=URL.createObjectURL(new Blob([await file.arrayBuffer()],{type:mime})); draftUrls.push(url); pic={url,mime}; err(''); paintPic(); preview(); };
+    const url=picUrl(new Blob([await file.arrayBuffer()],{type:mime})); draftUrls.push(url); pic={url,mime}; err(''); paintPic(); preview(); };
   f('bForm').addEventListener('submit',e=>{ e.preventDefault();
     const cor=wrap.querySelector('input[name=bCor]:checked'), q={sec:f('bSec').value.trim(),p:+f('bPts').value,t:f('bText').value.trim(),o:[0,1,2,3].map(i=>f('bO'+i).value.trim()),a:cor?+cor.value:-1,img:pic,oi:keepOi};
     if(!q.sec) return err('Type the section this question belongs to.'), f('bSec').focus();
@@ -959,12 +964,12 @@ function openBuilder(){
     keepBank('the bank builder').then(ok=>toast(`${ic('check')} ${BANK.length} questions from the builder are now the exam's bank. ${ok?'They are kept in this browser.':''} Set how many to use in Exam settings.`)); };
   f('bDown').onclick=async()=>{
     // pictures that came from an uploaded bank: find out their type, so the file names end correctly
-    for(const u of draft.flatMap(q=>[q.img,...(q.oi||[])]).filter(x=>x&&!x.mime)){ try{ u.mime=(await (await fetch(u.url)).blob()).type; }catch(_){} }
+    for(const u of draft.flatMap(q=>[q.img,...(q.oi||[])]).filter(x=>x&&!x.mime)){ try{ u.mime=(await blobAt(u.url)).type; }catch(_){} }
     const b=draftToBank(draft), res=checkBank(b.text,b.pics);
     if(res.errs.length) return toast(esc(res.errs[0]));
     const csv=new TextEncoder().encode('\uFEFF'+b.text);
     if(!b.count){ saveFile(new Blob([csv],{type:'text/csv'}),'question-bank.csv'); return toast(`${ic('download')} question-bank.csv downloaded. Upload it on the Question bank screen of the demo or the Raspberry Pi.`); }
-    try{ const files=[{name:'question-bank.csv',data:csv}]; for(const [name,url] of Object.entries(b.pics)) files.push({name,data:new Uint8Array(await (await fetch(url)).arrayBuffer())});
+    try{ const files=[{name:'question-bank.csv',data:csv}]; for(const [name,url] of Object.entries(b.pics)) files.push({name,data:new Uint8Array(await (await blobAt(url)).arrayBuffer())});
       saveFile(makeZip(files),'question-bank.zip'); toast(`${ic('download')} question-bank.zip downloaded, with the CSV and ${b.count} ${b.count===1?'picture':'pictures'}.`);
     }catch(_){ toast('A picture could not be read. Add it again and retry.'); } };
   $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
