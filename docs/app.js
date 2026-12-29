@@ -414,6 +414,7 @@ function renderDash(){
   <div class="dash-top"><h1>Session overview</h1><span class="muted">Fall mock · 20 Dec 2026</span><span class="live"><i></i>Live · ${s.n-s.done} still writing</span>
     <span class="chip neutral">${ic('lock')} Attempts are read-only</span><span class="sp"></span>
     <button class="btn ghost" id="bankBtn">${ic('upload')} Question bank <span class="chip neutral" style="padding:2px 8px">${BANK.length}</span></button>
+    <button class="btn ghost" id="builderBtn">${ic('copy')} Bank builder</button>
     <button class="btn ghost" id="allowBtn">${ic('id')} Allowed students <span class="chip neutral" style="padding:2px 8px">${ALLOWED.size||'off'}</span></button>
     <button class="btn ghost" id="previewBtn">${ic('eye')} View as student</button>
     <button class="btn ghost" id="settingsBtn">${ic('gear')} Exam settings</button>
@@ -448,6 +449,7 @@ function renderDash(){
       <td>${st.done?`<span class="mini"><i style="width:${st.score}%"></i></span><b>${st.score}%</b>`:'—'}</td><td>${st.done?hm(st.time):'—'}</td><td>${st.done?esc(SN[hi]):'—'}</td><td>${st.done?esc(SN[lo]):'—'}</td>
       <td style="text-align:right">${st.done?`<button class="linkbtn" data-stu="${i}">${ic('eye')} View attempt ${ic('arrow')}</button>`:''}</td></tr>`;}).join('')}</tbody></table></div>
   </section>`;
+  $('#builderBtn').onclick=openBuilder;
   $('#dlBtn').onclick=()=>toast(`${ic('download')} The real app builds a folder of every attempt and metric, plus a ZIP of it.`);
   $('#bankBtn').onclick=openBank; $('#allowBtn').onclick=openAllowed; $('#previewBtn').onclick=startPreview;
   $('#settingsBtn').onclick=openSettings;
@@ -725,6 +727,7 @@ function openBank(){
       <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
     ${builtinBank?'':`<div class="keptnote" id="keptNote">${ic('lock')}<span><strong>In use: ${BANK.length} questions${kept?` from ${esc(kept.name)}`:''}.</strong> ${kept?`They are kept in this browser on this computer, so they are still here after the page is reloaded. Nothing is sent anywhere. On a shared computer, remove them when you finish.`:'This browser could not keep them, so they will be gone when the page is reloaded.'}</span><button class="btn ghost" id="forgetBank">Remove and use the starter questions</button></div>`}
     <a class="extlink" href="question-extractor/" target="_blank" rel="noopener">${ic('bolt')}<span><strong>Have the questions in Word or PDF papers?</strong> Open the question extractor. It reads the papers on your computer, lets you check each question, and downloads an "Exam app file" (ZIP) to upload in step 2.</span>${ic('arrow')}</a>
+    <button class="linkbtn" id="toBuilder">${ic('copy')} No file yet? Write the questions on screen with the bank builder</button>
     <div><h3 class="h3">1. Prepare a CSV file</h3><p class="muted" style="margin:4px 0 8px;font-size:14px">One question per row, with these columns. Points must be 1, 2 or 4, and correct is A, B, C or D. Excel and Google Sheets can both save as CSV.</p>
       <pre class="code" id="tpl"></pre><button class="btn ghost" id="copyTpl">${ic('copy')} Copy the header row</button>
       <p class="muted" style="margin:12px 0 0;font-size:14px"><strong>Pictures are optional.</strong> To give a question a picture, add a column called <code>image</code> after <code>correct</code> and write the picture's file name in it, for example <code>fig1.png</code>. Then put the CSV and the pictures together in one ZIP file and upload the ZIP. PNG, JPEG, GIF and WebP pictures work, up to 2 MB each.</p></div>
@@ -738,6 +741,7 @@ function openBank(){
   $('#dClose').focus();
   $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
   wrap.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer();});
+  $('#toBuilder').onclick=openBuilder;
   const fb=$('#forgetBank'); if(fb) fb.onclick=async()=>{ await forgetBank(); closeDrawer(); renderDash(); toast(`${ic('check')} The uploaded questions were removed from this browser. The starter questions are in use again.`); };
   $('#copyTpl').onclick=()=>navigator.clipboard.writeText(CSV_HEAD).then(()=>toast(`${ic('check')} Header row copied.`),()=>toast('Copy was blocked. Select the text above and copy it.'));
   const take=(name,text)=>showBank(name,checkBank(text));
@@ -769,6 +773,112 @@ function showBank(name,res){
     ${ok?`<button class="btn" id="applyBank">${ic('check')} Use these ${res.qs.length} questions</button>`:''}</div>`;
   const ap=$('#applyBank'); if(ap) ap.onclick=()=>{ bankUrls.forEach(u=>URL.revokeObjectURL(u)); bankUrls=res.urls||[]; builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); keptBlobs={}; kept=null; closeDrawer(); renderDash();
     keepBank(name).then(ok=>toast(`${ic('check')} Question bank updated: ${BANK.length} questions in ${ES.length} sections. ${ok?'It is kept in this browser, so a reload does not lose it.':'This browser could not keep it, so it will be gone after a reload.'} Set how many to use in Exam settings.`)); };
+}
+
+/* ---------- host: question bank builder (write questions on screen, then use them or download the file) ---------- */
+const csvCell=v=>{ v=String(v==null?'':v); return /[",\r\n]/.test(v)||/^\s|\s$/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+const PIC_EXT={'image/png':'png','image/jpeg':'jpg','image/gif':'gif','image/webp':'webp'};
+// turns the builder's list into the same CSV (and picture names) that an upload would hold, so one set of rules checks both
+function draftToBank(list){
+  const names=new Map(); const nameOf=u=>{ if(!u) return ''; if(!names.has(u.url)) names.set(u.url,`picture-${names.size+1}.${PIC_EXT[u.mime]||'png'}`); return names.get(u.url); };
+  const optPics=list.some(q=>q.oi&&q.oi.some(Boolean)), anyPic=list.some(q=>q.img);
+  const head=CSV_HEAD.split(',').concat(anyPic||optPics?['image']:[],optPics?OPT_PICS:[]);
+  const rows=list.map(q=>[q.sec,q.p,q.t,...q.o,'ABCD'[q.a]].concat(anyPic||optPics?[nameOf(q.img)]:[],optPics?[0,1,2,3].map(i=>nameOf(q.oi&&q.oi[i])):[]));
+  const pics={}; names.forEach((n,url)=>pics[n]=url);
+  return {text:[head].concat(rows).map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n',pics,count:names.size};
+}
+const CRC_T=(()=>{ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c>>>0; } return t; })();
+const crc32=u=>{ let c=0xFFFFFFFF; for(let i=0;i<u.length;i++) c=CRC_T[(c^u[i])&255]^(c>>>8); return (c^0xFFFFFFFF)>>>0; };
+// a plain ZIP (files stored without compression), enough for a CSV and its pictures
+function makeZip(files){
+  const enc=new TextEncoder(), parts=[], central=[]; let off=0;
+  const d=new Date(), time=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1), date=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
+  for(const f of files){ const name=enc.encode(f.name), crc=crc32(f.data), h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0x0800,true); h.setUint16(8,0,true); h.setUint16(10,time,true); h.setUint16(12,date,true);
+    h.setUint32(14,crc,true); h.setUint32(18,f.data.length,true); h.setUint32(22,f.data.length,true); h.setUint16(26,name.length,true); h.setUint16(28,0,true);
+    const c=new DataView(new ArrayBuffer(46)); c.setUint32(0,0x02014b50,true); c.setUint16(4,20,true); c.setUint16(6,20,true); c.setUint16(8,0x0800,true); c.setUint16(10,0,true); c.setUint16(12,time,true); c.setUint16(14,date,true);
+    c.setUint32(16,crc,true); c.setUint32(20,f.data.length,true); c.setUint32(24,f.data.length,true); c.setUint16(28,name.length,true); c.setUint32(42,off,true);
+    parts.push(h.buffer,name,f.data); central.push(c.buffer,name); off+=30+name.length+f.data.length; }
+  const size=central.reduce((a,x)=>a+(x.byteLength||x.length),0), e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true); e.setUint16(8,files.length,true); e.setUint16(10,files.length,true); e.setUint32(12,size,true); e.setUint32(16,off,true);
+  return new Blob(parts.concat(central,[e.buffer]),{type:'application/zip'});
+}
+function saveFile(blob,name){ const a=document.createElement('a'), u=URL.createObjectURL(blob); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); }
+let draft=null, draftFor=null, draftUrls=[];
+function openBuilder(){
+  closeDrawer(true);
+  if(!draft||draftFor!==BANK){ draftFor=BANK; draft=BANK.map(q=>({sec:ES[q.s],p:q.p,t:q.t,o:q.o.slice(),a:q.a,img:q.img?{url:q.img,mime:''}:null,oi:q.oi?q.oi.map(u=>u?{url:u,mime:''}:null):null})); }
+  let editing=-1, pic=null, keepOi=null;
+  const wrap=document.createElement('div'); wrap.id='drawerWrap';
+  wrap.innerHTML=`<div class="scrim"></div><aside class="drawer wide" role="dialog" aria-modal="true" aria-label="Question bank builder">
+    <div class="dhead"><div><h2>Question bank builder</h2><span class="muted">Write the questions here instead of preparing a file. Use them in the demo straight away, or download the file to upload on the Raspberry Pi later.</span></div>
+      <button class="btn ghost" id="dClose" aria-label="Close">${ic('x')}</button></div>
+    <form class="bform" id="bForm" novalidate>
+      <h3 class="h3" id="bTitle">Add a question</h3>
+      <div class="brow"><label>Section<input id="bSec" list="bSecs" maxlength="60" autocomplete="off" placeholder="e.g. Circuits"><datalist id="bSecs"></datalist></label>
+        <label>Points<select id="bPts"><option value="1">1 point</option><option value="2">2 points</option><option value="4">4 points</option></select></label></div>
+      <label>Question<textarea id="bText" rows="3" maxlength="2000" placeholder="Type the question. Put a formula between dollar signs, for example $V = IR$."></textarea></label>
+      <fieldset class="bopts"><legend>Answer options. Select the correct one.</legend>
+        ${[0,1,2,3].map(i=>`<div class="bopt"><input type="radio" name="bCor" value="${i}" id="bCor${i}" aria-label="Option ${'ABCD'[i]} is the correct answer"><label for="bO${i}" class="letter">${'ABCD'[i]}</label><input id="bO${i}" maxlength="500" autocomplete="off" aria-label="Option ${'ABCD'[i]}" placeholder="Option ${'ABCD'[i]}"></div>`).join('')}</fieldset>
+      <div class="bpic"><label class="linkbtn" for="bPic">${ic('upload')} Add a picture (optional)</label><input type="file" id="bPic" accept="image/png,image/jpeg,image/gif,image/webp" hidden><span id="bPicOut" class="muted"></span></div>
+      <div class="bprev" aria-live="polite"><span class="muted" style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Preview</span><div id="bPrev"></div></div>
+      <span class="bad-note" id="bErr" role="alert" hidden></span>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" type="submit" id="bSave">${ic('check')} Add question</button><button class="btn ghost" type="button" id="bCancel" hidden>Cancel the edit</button></div>
+    </form>
+    <div><h3 class="h3" id="bCount"></h3><div class="tablewrap" style="padding:0"><table class="small btable"><thead><tr><th>#</th><th>Section</th><th>Pts</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody id="bList"></tbody></table></div></div>
+    <div class="bfoot"><button class="btn" id="bUse">${ic('check')} Use these questions in the demo</button><button class="btn ghost" id="bDown">${ic('download')} Download as a file</button><button class="btn ghost" id="bClear">Remove all</button></div>
+  </aside>`;
+  document.body.appendChild(wrap);
+  const f=id=>$('#'+id,wrap), err=m=>{ const e=f('bErr'); e.textContent=m||''; e.hidden=!m; };
+  const paintPic=()=>{ f('bPicOut').innerHTML=pic?`<img src="${esc(pic.url)}" alt="Picture for this question"> <button type="button" class="linkbtn" id="bPicDel">Remove the picture</button>`:'PNG, JPEG, GIF or WebP, up to 2 MB.'; const d=f('bPicDel'); if(d) d.onclick=()=>{pic=null;paintPic();preview();}; };
+  const preview=()=>{ const cor=+((wrap.querySelector('input[name=bCor]:checked')||{}).value??-1);
+    f('bPrev').innerHTML=`<p class="qtext" style="font-size:17px;margin:6px 0">${rich(f('bText').value)||'<span class="muted">Your question appears here.</span>'}</p>${pic?`<img class="qimg" src="${esc(pic.url)}" alt="Picture for this question">`:''}
+      <div class="qm-opts">${[0,1,2,3].map(i=>`<div class="qm-opt${i===cor?' right':''}"><b>${'ABCD'[i]}</b><span class="qm-ot">${rich(f('bO'+i).value)}${i===cor?' <em>correct</em>':''}</span></div>`).join('')}</div>`; };
+  const fill=q=>{ f('bSec').value=q?q.sec:f('bSec').value; f('bPts').value=q?q.p:f('bPts').value; f('bText').value=q?q.t:''; [0,1,2,3].forEach(i=>{f('bO'+i).value=q?q.o[i]:''; f('bCor'+i).checked=!!q&&q.a===i;});
+    pic=q?q.img:null; keepOi=q?q.oi:null; f('bTitle').textContent=q?`Edit question ${editing+1}`:'Add a question'; f('bSave').innerHTML=`${ic('check')} ${q?'Save the changes':'Add question'}`; f('bCancel').hidden=!q; err(''); paintPic(); preview(); };
+  const list=()=>{ const secs=[...new Set(draft.map(q=>q.sec))];
+    f('bSecs').innerHTML=[...new Set(secs.concat(SECTIONS))].map(s=>`<option value="${esc(s)}">`).join('');
+    f('bCount').textContent=draft.length?`${draft.length} ${draft.length===1?'question':'questions'} in ${secs.length} ${secs.length===1?'section':'sections'}, ${draft.reduce((a,q)=>a+q.p,0)} points`:'No questions yet';
+    f('bList').innerHTML=draft.map((q,i)=>`<tr${i===editing?' class="on"':''}><td>${i+1}</td><td>${esc(q.sec)}</td><td>${q.p}</td><td class="qcell">${q.img||(q.oi&&q.oi.some(Boolean))?ic('eye')+' ':''}${esc(q.t.length>90?q.t.slice(0,90)+'…':q.t)}</td><td>${'ABCD'[q.a]}</td>
+      <td class="bact"><button type="button" class="linkbtn" data-edit="${i}" aria-label="Edit question ${i+1}">Edit</button><button type="button" class="linkbtn" data-del="${i}" aria-label="Delete question ${i+1}">Delete</button></td></tr>`).join('')||'<tr><td colspan="6" class="muted">Add the first question with the form above.</td></tr>';
+    [f('bUse'),f('bDown'),f('bClear')].forEach(b=>b.disabled=!draft.length); };
+  wrap.addEventListener('input',e=>{ if(e.target.closest('#bForm')) preview(); }); wrap.addEventListener('change',e=>{ if(e.target.name==='bCor') preview(); });
+  f('bPic').onchange=async e=>{ const file=e.target.files[0]; e.target.value=''; if(!file) return;
+    if(file.size>2*1024*1024) return err('The picture is larger than 2 MB.');
+    const mime=picType(new Uint8Array(await file.slice(0,16).arrayBuffer())); if(!mime) return err('The picture must be a PNG, JPEG, GIF or WebP image.');
+    const url=URL.createObjectURL(new Blob([await file.arrayBuffer()],{type:mime})); draftUrls.push(url); pic={url,mime}; err(''); paintPic(); preview(); };
+  f('bForm').addEventListener('submit',e=>{ e.preventDefault();
+    const cor=wrap.querySelector('input[name=bCor]:checked'), q={sec:f('bSec').value.trim(),p:+f('bPts').value,t:f('bText').value.trim(),o:[0,1,2,3].map(i=>f('bO'+i).value.trim()),a:cor?+cor.value:-1,img:pic,oi:keepOi};
+    if(!q.sec) return err('Type the section this question belongs to.'), f('bSec').focus();
+    if(!q.t) return err('Type the question.'), f('bText').focus();
+    const empty=q.o.findIndex((x,i)=>!x&&!(q.oi&&q.oi[i])); if(empty>=0) return err(`Type option ${'ABCD'[empty]}. All four options are needed.`), f('bO'+empty).focus();
+    if(q.a<0) return err('Select which option is the correct answer.');
+    if(new Set(q.o.filter(Boolean).map(x=>x.toLowerCase())).size<q.o.filter(Boolean).length) return err('Two options have the same text.');
+    if(draft.length>=2000&&editing<0) return err('A bank can hold at most 2000 questions.');
+    if(editing>=0) draft[editing]=q; else draft.push(q);
+    const was=editing; editing=-1; fill(null); list(); toast(`${ic('check')} ${was>=0?`Question ${was+1} saved.`:`Question ${draft.length} added.`}`); f('bText').focus(); });
+  f('bCancel').onclick=()=>{ editing=-1; fill(null); list(); };
+  f('bList').addEventListener('click',e=>{ const ed=e.target.closest('[data-edit]'), del=e.target.closest('[data-del]');
+    if(ed){ editing=+ed.dataset.edit; fill(draft[editing]); list(); f('bForm').scrollIntoView({block:'start',behavior:reduce.matches?'auto':'smooth'}); f('bText').focus({preventScroll:true}); }
+    if(del){ const i=+del.dataset.del; draft.splice(i,1); if(editing===i){editing=-1;fill(null);} else if(editing>i) editing--; list(); toast(`Question ${i+1} deleted.`); } });
+  f('bClear').onclick=()=>{ if(f('bClear').dataset.sure){ draft=[]; editing=-1; fill(null); list(); delete f('bClear').dataset.sure; f('bClear').textContent='Remove all'; } else { f('bClear').dataset.sure='1'; f('bClear').textContent='Press again to remove all questions'; setTimeout(()=>{ const b=$('#bClear'); if(b){ delete b.dataset.sure; b.textContent='Remove all'; } },4000); } };
+  f('bUse').onclick=()=>{ const b=draftToBank(draft), res=checkBank(b.text,b.pics);
+    if(res.errs.length||!res.qs.length) return toast(esc(res.errs[0]||'Add at least one question.'));
+    builtinBank=false; BANK=res.qs; ES=res.secs; BP=defaultBP(false); kept=null; draftFor=BANK; closeDrawer(); renderDash();
+    keepBank('the bank builder').then(ok=>toast(`${ic('check')} ${BANK.length} questions from the builder are now the exam's bank. ${ok?'They are kept in this browser.':''} Set how many to use in Exam settings.`)); };
+  f('bDown').onclick=async()=>{
+    // pictures that came from an uploaded bank: find out their type, so the file names end correctly
+    for(const u of draft.flatMap(q=>[q.img,...(q.oi||[])]).filter(x=>x&&!x.mime)){ try{ u.mime=(await (await fetch(u.url)).blob()).type; }catch(_){} }
+    const b=draftToBank(draft), res=checkBank(b.text,b.pics);
+    if(res.errs.length) return toast(esc(res.errs[0]));
+    const csv=new TextEncoder().encode('\uFEFF'+b.text);
+    if(!b.count){ saveFile(new Blob([csv],{type:'text/csv'}),'question-bank.csv'); return toast(`${ic('download')} question-bank.csv downloaded. Upload it on the Question bank screen of the demo or the Raspberry Pi.`); }
+    try{ const files=[{name:'question-bank.csv',data:csv}]; for(const [name,url] of Object.entries(b.pics)) files.push({name,data:new Uint8Array(await (await fetch(url)).arrayBuffer())});
+      saveFile(makeZip(files),'question-bank.zip'); toast(`${ic('download')} question-bank.zip downloaded, with the CSV and ${b.count} ${b.count===1?'picture':'pictures'}.`);
+    }catch(_){ toast('A picture could not be read. Add it again and retry.'); } };
+  $('#dClose').focus(); $('#dClose').onclick=()=>closeDrawer(); $('.scrim',wrap).onclick=()=>closeDrawer();
+  wrap.addEventListener('keydown',e=>{ if(e.key==='Escape') closeDrawer(); });
+  fill(null); list();
 }
 
 /* ---------- exam settings: how many questions of each point level per section ---------- */

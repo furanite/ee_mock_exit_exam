@@ -530,3 +530,17 @@ body[data-theme=B] .bad-note,body[data-theme=I] .bad-note{color:#FF9B93}
 
 .katex{font-size:1.08em}
 .keptnote{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--r,12px);background:var(--surface2);font-size:14px;line-height:1.45}.keptnote>span{flex:1 1 260px}.keptnote .ic{flex:none;margin-top:2px}
+.bform{display:flex;flex-direction:column;gap:14px;padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--surface2)}
+.bform label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--muted)}
+.bform input:not([type=radio]),.bform select,.bform textarea{font:inherit;font-size:15px;font-weight:400;color:var(--text);background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px;width:100%}
+.bform textarea{resize:vertical;line-height:1.45}
+.brow{display:grid;grid-template-columns:1fr 150px;gap:12px}
+.bopts{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}.bopts legend{font-size:13px;font-weight:600;color:var(--muted);padding:0;margin-bottom:8px}
+.bopt{display:grid;grid-template-columns:24px 28px 1fr;gap:8px;align-items:center}.bopt input[type=radio]{width:20px;height:20px;accent-color:var(--accent);margin:0}
+.bopt .letter{font-weight:800;color:var(--text);font-size:15px;text-align:center}
+.bpic{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:13px}.bpic img{max-height:56px;max-width:120px;border-radius:6px;border:1px solid var(--line);vertical-align:middle;background:#fff}
+.bprev{border:1px dashed var(--line);border-radius:12px;padding:12px 14px;background:var(--surface)}.bprev .qimg{max-height:160px}
+.btable td.qcell{max-width:300px}.btable tr.on td{background:var(--surface2)}.btable .bact{white-space:nowrap}.btable .bact .linkbtn+.linkbtn{margin-left:10px}
+.bfoot{display:flex;gap:10px;flex-wrap:wrap;position:sticky;bottom:-24px;background:var(--surface);padding:14px 0 24px;margin-bottom:-24px;border-top:1px solid var(--line)}
+.bfoot .btn:disabled{opacity:.5;cursor:not-allowed}
+@media (max-width:560px){.brow{grid-template-columns:1fr}}
